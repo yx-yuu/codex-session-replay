@@ -1,0 +1,18 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "codex-session-replay"
+version = "0.1.0"
+description = "Deterministically extract clean Markdown transcripts from Codex JSONL sessions"
+readme = "README.md"
+requires-python = ">=3.10"
+dependencies = []
+
+[project.scripts]
+codex-session-replay = "session_replay.cli:main"
+session-replay = "session_replay.cli:main"
+
+[tool.setuptools.packages.find]
+include = ["session_replay*"]

@@ -1,0 +1,9 @@
+{
+  "id": "codex-session-replay",
+  "name": "Codex Session Replay",
+  "version": "0.1.0",
+  "minAppVersion": "1.5.0",
+  "description": "Mechanically extract original user messages and Codex final answers from Codex JSONL sessions.",
+  "author": "Codex Session Replay",
+  "isDesktopOnly": false
+}
