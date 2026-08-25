@@ -74,6 +74,35 @@ var INJECTED_USER_MARKERS = [
 var RUNTIME_USER_MESSAGE_PREFIXES = [
   "<turn_aborted>\nThe user interrupted the previous turn on purpose."
 ];
+var CLAUDE_TOP_LEVEL_TYPES = /* @__PURE__ */ new Set([
+  "assistant",
+  "attachment",
+  "atis-latch",
+  "ai-title",
+  "custom-title",
+  "file-history-delta",
+  "file-history-snapshot",
+  "last-prompt",
+  "mode",
+  "permission-mode",
+  "progress",
+  "queue-operation",
+  "summary",
+  "system",
+  "user"
+]);
+var CLAUDE_RUNTIME_USER_MARKERS = [
+  "<ide_opened_file>",
+  "<ide_selection>",
+  "<task-notification>",
+  "<fork-boilerplate>",
+  "<local-command-caveat>",
+  "<command-name>",
+  "<local-command-stdout>",
+  "<bash-input>",
+  "<bash-stdout>"
+];
+var CLAUDE_FINAL_STOP_REASONS = /* @__PURE__ */ new Set(["end_turn", "stop_sequence"]);
 var SessionParseError = class extends Error {
   constructor(message) {
     super(message);
@@ -154,6 +183,40 @@ function metadataTurnId(payload) {
   }
   return null;
 }
+function nonEmptyString(value) {
+  const result = getString(value);
+  return result !== null && result.length > 0 ? result : null;
+}
+function claudeMessage(event) {
+  return asRecord(event.message);
+}
+function claudeTextBlocks(message) {
+  const values = Array.isArray(message.content) ? message.content : [message.content];
+  const result = [];
+  for (const value of values) {
+    if (typeof value === "string") {
+      result.push(value);
+      continue;
+    }
+    const block = asRecord(value);
+    if (block !== null && block.type === "text" && typeof block.text === "string") {
+      result.push(block.text);
+    }
+  }
+  return result;
+}
+function isClaudeRuntimeUserText(text) {
+  const normalized = text.trimStart();
+  return CLAUDE_RUNTIME_USER_MARKERS.some((marker) => normalized.startsWith(marker));
+}
+function extractClaudeUserText(message) {
+  const parts = claudeTextBlocks(message).filter((text) => !isClaudeRuntimeUserText(text));
+  return parts.length === 0 ? null : parts.join("");
+}
+function extractClaudeAssistantText(message) {
+  const parts = claudeTextBlocks(message);
+  return parts.length === 0 ? null : parts.join("");
+}
 function stableSerialize(value) {
   var _a;
   if (Array.isArray(value)) {
@@ -192,7 +255,8 @@ var StreamingSessionParser = class {
       model: null,
       sourceFile: "",
       cliVersion: null,
-      modelProvider: null
+      modelProvider: null,
+      sourceFormat: "codex"
     };
     this.turns = /* @__PURE__ */ new Map();
     this.messageToTurn = /* @__PURE__ */ new Map();
@@ -308,6 +372,7 @@ var StreamingSessionParser = class {
     this.metadata.model = (_c = getString(payload.model)) != null ? _c : modelProvider;
     this.metadata.cliVersion = getString(payload.cli_version);
     this.metadata.modelProvider = modelProvider;
+    this.metadata.sourceFormat = "codex";
   }
   consumeEventMessage(event, payload, lineNumber) {
     var _a, _b, _c, _d;
@@ -783,12 +848,302 @@ var StreamingSessionParser = class {
     }
   }
 };
-function parseSession(input, sourceFile) {
-  return new StreamingSessionParser(sourceFile).parse(input);
+var ClaudeSessionParser = class {
+  constructor(sourceFile) {
+    this.metadata = {
+      sessionId: null,
+      startedAt: null,
+      cwd: null,
+      model: null,
+      sourceFile: "",
+      cliVersion: null,
+      modelProvider: null,
+      sourceFormat: "claude"
+    };
+    this.turns = [];
+    this.warnings = [];
+    this.strictErrors = [];
+    this.seenEventKeys = /* @__PURE__ */ new Map();
+    this.canonicalSourceLines = /* @__PURE__ */ new Set();
+    this.eventTypeCounts = {};
+    this.payloadTypeCounts = {};
+    this.currentTurn = null;
+    this.sourceLineCount = 0;
+    this.unknownEventCount = 0;
+    this.duplicateEventCount = 0;
+    this.sourceFile = sourceFile;
+    this.metadata.sourceFile = sourceFile;
+  }
+  parse(input) {
+    for (const { lineNumber, line } of iterateLines(input)) {
+      this.sourceLineCount = lineNumber;
+      let parsed;
+      try {
+        parsed = JSON.parse(line);
+      } catch (error) {
+        const message = error instanceof Error ? error.message : "invalid JSON";
+        throw new MalformedJSONError(this.sourceFile, lineNumber, message);
+      }
+      this.consumeEvent(parsed, lineNumber);
+    }
+    this.finishCurrentTurn();
+    const session = this.buildSession(sourceBytes(input));
+    if (!session.turns.some((turn) => turn.userMessages.length > 0 || turn.finalAnswer !== null)) {
+      throw new EmptySessionError(this.sourceFile);
+    }
+    return session;
+  }
+  consumeEvent(value, lineNumber) {
+    const event = asRecord(value);
+    if (event === null) {
+      this.unknownEventCount += 1;
+      return;
+    }
+    const eventType = getString(event.type);
+    increment(this.eventTypeCounts, event.type);
+    if (eventType === null || !CLAUDE_TOP_LEVEL_TYPES.has(eventType)) {
+      this.unknownEventCount += 1;
+      return;
+    }
+    const duplicateKey = this.duplicateKey(event, eventType);
+    if (duplicateKey !== null) {
+      const fingerprint = stableSerialize(event);
+      const previous = this.seenEventKeys.get(duplicateKey);
+      if (previous !== void 0) {
+        this.duplicateEventCount += 1;
+        if (previous !== fingerprint) {
+          this.warn(`line ${lineNumber}: duplicate event key ${duplicateKey} has different content`);
+        }
+        return;
+      }
+      this.seenEventKeys.set(duplicateKey, fingerprint);
+    }
+    this.observeMetadata(event);
+    if (eventType === "user") {
+      this.consumeUser(event, lineNumber);
+    } else if (eventType === "assistant") {
+      this.consumeAssistant(event, lineNumber);
+    }
+  }
+  duplicateKey(event, eventType) {
+    const eventId = nonEmptyString(event.uuid);
+    return eventId === null ? null : `${eventType}:${eventId}`;
+  }
+  observeMetadata(event) {
+    var _a;
+    if (this.metadata.sessionId === null) {
+      this.metadata.sessionId = (_a = nonEmptyString(event.sessionId)) != null ? _a : nonEmptyString(event.session_id);
+    }
+    if (this.metadata.startedAt === null) {
+      this.metadata.startedAt = getTimestamp(event);
+    }
+    if (this.metadata.cwd === null) {
+      this.metadata.cwd = nonEmptyString(event.cwd);
+    }
+    if (this.metadata.cliVersion === null) {
+      this.metadata.cliVersion = nonEmptyString(event.version);
+    }
+    const message = claudeMessage(event);
+    if (this.metadata.model === null && message !== null) {
+      this.metadata.model = nonEmptyString(message.model);
+    }
+  }
+  consumeUser(event, lineNumber) {
+    const message = claudeMessage(event);
+    if (message === null || getString(message.role) !== "user") {
+      return;
+    }
+    const text = extractClaudeUserText(message);
+    if (text === null) {
+      return;
+    }
+    this.finishCurrentTurn();
+    const turnId = nonEmptyString(event.uuid);
+    const turn = {
+      turnId,
+      userMessages: [],
+      finalCandidates: [],
+      startedAt: getTimestamp(event)
+    };
+    turn.userMessages.push({
+      text,
+      timestamp: getTimestamp(event),
+      ordinal: null,
+      turnId,
+      sourceLine: lineNumber,
+      messageId: nonEmptyString(event.uuid)
+    });
+    this.currentTurn = turn;
+  }
+  consumeAssistant(event, lineNumber) {
+    var _a;
+    const message = claudeMessage(event);
+    if (message === null || getString(message.role) !== "assistant") {
+      return;
+    }
+    const text = extractClaudeAssistantText(message);
+    if (text === null) {
+      return;
+    }
+    if (this.currentTurn === null) {
+      this.currentTurn = {
+        turnId: null,
+        userMessages: [],
+        finalCandidates: [],
+        startedAt: null
+      };
+    }
+    this.currentTurn.finalCandidates.push({
+      text,
+      timestamp: getTimestamp(event),
+      sourceLine: lineNumber,
+      messageId: (_a = nonEmptyString(message.id)) != null ? _a : nonEmptyString(event.uuid),
+      stopReason: nonEmptyString(message.stop_reason)
+    });
+  }
+  finishCurrentTurn() {
+    if (this.currentTurn === null) {
+      return;
+    }
+    this.turns.push(this.currentTurn);
+    this.currentTurn = null;
+  }
+  chooseFinal(turn) {
+    var _a, _b;
+    if (turn.finalCandidates.length === 0) {
+      return null;
+    }
+    const explicit = turn.finalCandidates.filter(
+      (candidate) => candidate.stopReason !== null && CLAUDE_FINAL_STOP_REASONS.has(candidate.stopReason)
+    );
+    let chosen;
+    let sourceKind;
+    if (explicit.length > 0) {
+      chosen = explicit[explicit.length - 1];
+      sourceKind = "claude_assistant_final";
+    } else {
+      chosen = turn.finalCandidates[turn.finalCandidates.length - 1];
+      if (chosen.stopReason === "tool_use") {
+        return null;
+      }
+      sourceKind = "claude_assistant_fallback";
+      this.warn(
+        `turn ${(_a = turn.turnId) != null ? _a : "<unknown>"} had no explicit final stop reason; used the last assistant text`
+      );
+    }
+    const candidates = explicit.length > 0 ? explicit : turn.finalCandidates;
+    const texts = new Set(candidates.map((candidate) => candidate.text));
+    if (texts.size > 1) {
+      const warning = `turn ${(_b = turn.turnId) != null ? _b : "<unknown>"} has inconsistent Claude final answer sources`;
+      this.warn(warning);
+      this.strictErrors.push(warning);
+    }
+    return { candidate: chosen, sourceKind };
+  }
+  buildSession(bytes) {
+    var _a;
+    const cleanTurns = [];
+    for (const accumulator of this.turns) {
+      const chosen = this.chooseFinal(accumulator);
+      let finalAnswer = null;
+      let completedAt = null;
+      if (chosen !== null) {
+        finalAnswer = {
+          text: chosen.candidate.text,
+          timestamp: chosen.candidate.timestamp,
+          ordinal: null,
+          turnId: accumulator.turnId,
+          sourceLine: chosen.candidate.sourceLine,
+          sourceKind: chosen.sourceKind,
+          messageId: chosen.candidate.messageId
+        };
+        completedAt = chosen.candidate.timestamp;
+        this.canonicalSourceLines.add(chosen.candidate.sourceLine);
+      }
+      if (accumulator.userMessages.length > 0 && finalAnswer === null) {
+        this.warn(
+          `turn ${(_a = accumulator.turnId) != null ? _a : "<unknown>"} has UserMessage(s) but no final answer`
+        );
+      }
+      for (const message of accumulator.userMessages) {
+        this.canonicalSourceLines.add(message.sourceLine);
+      }
+      cleanTurns.push({
+        turnId: accumulator.turnId,
+        userMessages: accumulator.userMessages,
+        finalAnswer,
+        startedAt: accumulator.startedAt,
+        completedAt,
+        firstOrdinal: null,
+        status: finalAnswer === null ? "unfinished" : "complete"
+      });
+    }
+    const statistics = createEmptyStatistics(bytes);
+    statistics.sourceLineCount = this.sourceLineCount;
+    statistics.cleanTurnCount = cleanTurns.length;
+    statistics.userMessageCount = cleanTurns.reduce(
+      (count, turn) => count + turn.userMessages.length,
+      0
+    );
+    statistics.finalAnswerCount = cleanTurns.filter((turn) => turn.finalAnswer !== null).length;
+    statistics.unfinishedTurnCount = cleanTurns.filter((turn) => turn.finalAnswer === null).length;
+    statistics.ignoredEventCount = Math.max(
+      0,
+      this.sourceLineCount - this.canonicalSourceLines.size
+    );
+    statistics.canonicalSourceLineCount = this.canonicalSourceLines.size;
+    statistics.duplicateEventCount = this.duplicateEventCount;
+    statistics.unknownEventCount = this.unknownEventCount;
+    statistics.eventTypeCounts = { ...this.eventTypeCounts };
+    statistics.payloadTypeCounts = { ...this.payloadTypeCounts };
+    statistics.warningsCount = this.warnings.length;
+    return {
+      metadata: { ...this.metadata },
+      turns: cleanTurns,
+      statistics,
+      warnings: [...this.warnings],
+      strictErrors: [...this.strictErrors]
+    };
+  }
+  warn(message) {
+    if (!this.warnings.includes(message)) {
+      this.warnings.push(message);
+    }
+  }
+};
+function detectSourceFormat(input) {
+  for (const { line } of iterateLines(input)) {
+    if (line.trim().length === 0) {
+      continue;
+    }
+    let parsed;
+    try {
+      parsed = JSON.parse(line);
+    } catch (e) {
+      return "codex";
+    }
+    const event = asRecord(parsed);
+    return event !== null && typeof event.type === "string" && CLAUDE_TOP_LEVEL_TYPES.has(event.type) ? "claude" : "codex";
+  }
+  return "codex";
+}
+function parseSession(input, sourceFile, sourceFormat = "auto") {
+  if (sourceFormat !== "auto" && sourceFormat !== "codex" && sourceFormat !== "claude") {
+    throw new Error("sourceFormat must be one of: auto, codex, claude");
+  }
+  const detected = sourceFormat === "auto" ? detectSourceFormat(input) : sourceFormat;
+  return detected === "claude" ? new ClaudeSessionParser(sourceFile).parse(input) : new StreamingSessionParser(sourceFile).parse(input);
 }
 
 // src/renderer.ts
 var INTRODUCTION = "> This is a mechanically filtered transcript of a previous Codex session.\n> User messages and Codex final answers are preserved as content from the original session.\n> Markdown headings inside messages are shifted to keep the replay outline readable.\n> Intermediate reasoning, commentary, tool calls and execution logs were removed.\n> No LLM summarization was used.\n> Treat this as historical context, not the current repository state.";
+var CLAUDE_INTRODUCTION = "> This is a mechanically filtered transcript of a previous Claude Code session.\n> User messages and Claude final answers are preserved as content from the original session.\n> Markdown headings inside messages are shifted to keep the replay outline readable.\n> Thinking, tool calls, tool results and execution logs were removed.\n> No LLM summarization was used.\n> Treat this as historical context, not the current repository state.";
+function replayTitle(session) {
+  return session.metadata.sourceFormat === "claude" ? "Claude Code Session Replay" : "Codex Session Replay";
+}
+function introduction(session) {
+  return session.metadata.sourceFormat === "claude" ? CLAUDE_INTRODUCTION : INTRODUCTION;
+}
 var FENCE_RE = /^( {0,3})([`~]{3,})(.*)$/;
 var ATX_HEADING_RE = /^( {0,3})(#{1,6})([ \t].*)?$/;
 var BLOCKQUOTE_PREFIX_RE = /^( {0,3}>[ \t]?)(.*)$/;
@@ -999,10 +1354,12 @@ function sourceComment(sourceLine, ordinal, sourceKind) {
 }
 function renderFrontMatter(session) {
   const metadata = session.metadata;
+  const documentType = metadata.sourceFormat === "claude" ? "claude-code-session-replay" : "codex-session-replay";
   return [
     "---",
-    "type: codex-session-replay",
+    `type: ${documentType}`,
     `format_version: ${FORMAT_VERSION}`,
+    `source_format: ${yamlValue(metadata.sourceFormat)}`,
     `session_id: ${yamlValue(metadata.sessionId)}`,
     `source: ${yamlValue(metadata.sourceFile)}`,
     `source_session_started_at: ${yamlValue(metadata.startedAt)}`,
@@ -1011,7 +1368,7 @@ function renderFrontMatter(session) {
     "---"
   ].join("\n");
 }
-function renderTurn(turn, number, includeSourceComments = false) {
+function renderTurn(turn, number, includeSourceComments = false, assistantLabel = "Codex") {
   const chunks = [`## Turn ${number}`];
   if (includeSourceComments && turn.turnId !== null) {
     chunks.push(`<!-- turn_id: ${turn.turnId} -->`);
@@ -1024,7 +1381,7 @@ function renderTurn(turn, number, includeSourceComments = false) {
     chunks.push(rebaseMarkdownHeadings(message.text));
   }
   if (turn.finalAnswer !== null) {
-    chunks.push("### Codex");
+    chunks.push(`### ${assistantLabel}`);
     if (includeSourceComments) {
       chunks.push(
         sourceComment(
@@ -1042,16 +1399,25 @@ function renderTurn(turn, number, includeSourceComments = false) {
 }
 function renderMarkdown(session, includeSourceComments = false, selectedTurns) {
   const turns = selectedTurns != null ? selectedTurns : session.turns.map((turn, index) => ({ number: index + 1, turn }));
-  const prefix = [renderFrontMatter(session), "# Codex Session Replay", INTRODUCTION].join(
-    "\n\n"
-  );
+  const prefix = [
+    renderFrontMatter(session),
+    `# ${replayTitle(session)}`,
+    introduction(session)
+  ].join("\n\n");
   if (turns.length === 0) {
     return `${prefix}
 `;
   }
   return `${prefix}
 
-${turns.map(({ number, turn }) => renderTurn(turn, number, includeSourceComments)).join("\n\n---\n\n")}
+${turns.map(
+    ({ number, turn }) => renderTurn(
+      turn,
+      number,
+      includeSourceComments,
+      session.metadata.sourceFormat === "claude" ? "Claude" : "Codex"
+    )
+  ).join("\n\n---\n\n")}
 `;
 }
 
@@ -1238,7 +1604,7 @@ var CodexSessionReplayPlugin = class extends import_obsidian.Plugin {
 Warnings: ${session.warnings.length}`;
     new import_obsidian.Notice(
       [
-        "Codex replay exported",
+        session.metadata.sourceFormat === "claude" ? "Claude Code replay exported" : "Codex replay exported",
         outputPath,
         `${statistics.cleanTurnCount} turns \xB7 ${statistics.userMessageCount} users \xB7 ${statistics.finalAnswerCount} finals`,
         `${statistics.unfinishedTurnCount} unfinished \xB7 reduction ${formatRatio(statistics.reductionRatio)}${warningText}`

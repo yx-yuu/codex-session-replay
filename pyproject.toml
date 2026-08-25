@@ -5,7 +5,7 @@ build-backend = "setuptools.build_meta"
 [project]
 name = "codex-session-replay"
 version = "0.1.0"
-description = "Deterministically extract clean Markdown transcripts from Codex JSONL sessions"
+description = "Deterministically extract clean Markdown transcripts from Codex and Claude Code JSONL sessions"
 readme = "README.md"
 requires-python = ">=3.10"
 dependencies = []

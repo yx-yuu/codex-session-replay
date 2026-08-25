@@ -2,7 +2,7 @@
   "name": "codex-session-replay-obsidian",
   "version": "0.1.0",
   "private": true,
-  "description": "Obsidian plugin for deterministic Codex session replay extraction",
+  "description": "Obsidian plugin for deterministic Codex and Claude Code session replay extraction",
   "scripts": {
     "build": "node esbuild.mjs",
     "dev": "node esbuild.mjs --watch",

@@ -8,6 +8,24 @@ export const INTRODUCTION =
   "> No LLM summarization was used.\n" +
   "> Treat this as historical context, not the current repository state.";
 
+export const CLAUDE_INTRODUCTION =
+  "> This is a mechanically filtered transcript of a previous Claude Code session.\n" +
+  "> User messages and Claude final answers are preserved as content from the original session.\n" +
+  "> Markdown headings inside messages are shifted to keep the replay outline readable.\n" +
+  "> Thinking, tool calls, tool results and execution logs were removed.\n" +
+  "> No LLM summarization was used.\n" +
+  "> Treat this as historical context, not the current repository state.";
+
+function replayTitle(session: CleanSession): string {
+  return session.metadata.sourceFormat === "claude"
+    ? "Claude Code Session Replay"
+    : "Codex Session Replay";
+}
+
+function introduction(session: CleanSession): string {
+  return session.metadata.sourceFormat === "claude" ? CLAUDE_INTRODUCTION : INTRODUCTION;
+}
+
 const FENCE_RE = /^( {0,3})([`~]{3,})(.*)$/;
 const ATX_HEADING_RE = /^( {0,3})(#{1,6})([ \t].*)?$/;
 const BLOCKQUOTE_PREFIX_RE = /^( {0,3}>[ \t]?)(.*)$/;
@@ -273,10 +291,15 @@ function sourceComment(
 
 export function renderFrontMatter(session: CleanSession): string {
   const metadata = session.metadata;
+  const documentType =
+    metadata.sourceFormat === "claude"
+      ? "claude-code-session-replay"
+      : "codex-session-replay";
   return [
     "---",
-    "type: codex-session-replay",
+    `type: ${documentType}`,
     `format_version: ${FORMAT_VERSION}`,
+    `source_format: ${yamlValue(metadata.sourceFormat)}`,
     `session_id: ${yamlValue(metadata.sessionId)}`,
     `source: ${yamlValue(metadata.sourceFile)}`,
     `source_session_started_at: ${yamlValue(metadata.startedAt)}`,
@@ -290,6 +313,7 @@ export function renderTurn(
   turn: CleanTurn,
   number: number,
   includeSourceComments = false,
+  assistantLabel = "Codex",
 ): string {
   const chunks: string[] = [`## Turn ${number}`];
   if (includeSourceComments && turn.turnId !== null) {
@@ -305,7 +329,7 @@ export function renderTurn(
   }
 
   if (turn.finalAnswer !== null) {
-    chunks.push("### Codex");
+    chunks.push(`### ${assistantLabel}`);
     if (includeSourceComments) {
       chunks.push(
         sourceComment(
@@ -330,14 +354,23 @@ export function renderMarkdown(
 ): string {
   const turns =
     selectedTurns ?? session.turns.map((turn, index) => ({ number: index + 1, turn }));
-  const prefix = [renderFrontMatter(session), "# Codex Session Replay", INTRODUCTION].join(
-    "\n\n",
-  );
+  const prefix = [
+    renderFrontMatter(session),
+    `# ${replayTitle(session)}`,
+    introduction(session),
+  ].join("\n\n");
   if (turns.length === 0) {
     return `${prefix}\n`;
   }
   return `${prefix}\n\n${turns
-    .map(({ number, turn }) => renderTurn(turn, number, includeSourceComments))
+    .map(({ number, turn }) =>
+      renderTurn(
+        turn,
+        number,
+        includeSourceComments,
+        session.metadata.sourceFormat === "claude" ? "Claude" : "Codex",
+      ),
+    )
     .join("\n\n---\n\n")}\n`;
 }
 
@@ -353,6 +386,7 @@ export function renderJson(session: CleanSession): string {
         source_file: session.metadata.sourceFile,
         cli_version: session.metadata.cliVersion,
         model_provider: session.metadata.modelProvider,
+        source_format: session.metadata.sourceFormat,
       },
       turns: session.turns.map((turn) => ({
         turn_id: turn.turnId,

@@ -3,7 +3,7 @@
   "name": "Codex Session Replay",
   "version": "0.1.0",
   "minAppVersion": "1.5.0",
-  "description": "Mechanically extract original user messages and Codex final answers from Codex JSONL sessions.",
+  "description": "Mechanically extract original user messages and final answers from Codex and Claude Code JSONL sessions.",
   "author": "Codex Session Replay",
   "isDesktopOnly": false
 }

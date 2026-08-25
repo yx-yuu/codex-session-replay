@@ -17,8 +17,8 @@ def _build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         prog="codex-session-replay",
         description=(
-            "Mechanically extract original user messages and Codex final answers "
-            "from a Codex JSONL session. No LLM is used."
+            "Mechanically extract original user messages and final answers from "
+            "a Codex or Claude Code JSONL session. No LLM is used."
         ),
     )
     subparsers = parser.add_subparsers(dest="command", required=True)
@@ -70,6 +70,12 @@ def _build_parser() -> argparse.ArgumentParser:
         choices=("markdown", "json"),
         default="markdown",
         help="output format (default: markdown)",
+    )
+    replay.add_argument(
+        "--source-format",
+        choices=("auto", "codex", "claude"),
+        default="auto",
+        help="input session format (default: auto-detect)",
     )
     return parser
 
@@ -216,7 +222,7 @@ def _run_replay(args: argparse.Namespace) -> int:
         return 2
 
     try:
-        session = parse_session(args.session)
+        session = parse_session(args.session, source_format=args.source_format)
     except SessionParseError as error:
         print(f"error: {error}", file=sys.stderr)
         return 2

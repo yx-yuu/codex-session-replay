@@ -14,6 +14,7 @@ from .parser import (
     SessionParseError,
     parse_session,
 )
+from .claude_parser import parse_claude_session
 
 __all__ = [
     "CleanSession",
@@ -21,6 +22,7 @@ __all__ = [
     "EmptySessionError",
     "FinalAnswer",
     "MalformedJSONError",
+    "parse_claude_session",
     "SessionMetadata",
     "SessionParseError",
     "SessionStatistics",

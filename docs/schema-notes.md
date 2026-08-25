@@ -26,6 +26,37 @@ Codex final answer 优先从以下事件中提取：
 - 某些 session 没有 `ordinal`，这种情况下保留 parser 发现 turn 的原始顺序，不按 turn ID 排序；
 - 被中止的 turn 会保留为 `unfinished`，不会伪造 final answer。
 
+## Claude Code JSONL schema
+
+Claude Code 的主会话和 `subagents` 会话使用另一套 JSONL 事件结构，常见事件包括：
+
+- `type: "user"` + `message.role: "user"`：用户消息或工具返回消息；
+- `type: "assistant"` + `message.role: "assistant"`：thinking、文本、工具调用和最终回答；
+- `queue-operation`、`system`、`attachment`、`file-history-snapshot`、`file-history-delta`、`last-prompt`、`ai-title` 等运行时事件。
+
+Claude parser 的识别策略是：
+
+1. `user.message.content` 中只保留字符串或 `type: "text"` 的真实文本块；
+2. 仅含 `tool_result` 的 user 记录不会开启新的对话 turn；
+3. 以包含真实文本的 user 记录开启一个 turn；
+4. assistant 的 `thinking`、`tool_use` 和 `tool_result` 均不进入 clean transcript；
+5. 带有 `stop_reason: "end_turn"` 或 `"stop_sequence"` 的最后 assistant 文本作为 canonical final answer；
+6. 如果没有显式 stop reason，则在最后 assistant 文本不是 `tool_use` 时使用 fallback，并记录 warning；
+7. 最后一个 assistant 文本仍然要求工具调用时，turn 保留为 `unfinished`。
+
+Claude Code 会把 IDE 上下文、命令元消息和任务通知作为 user 文本注入。当前已过滤的标记包括：
+
+- `<ide_opened_file>`；
+- `<ide_selection>`；
+- `<task-notification>`；
+- `<fork-boilerplate>`；
+- `<local-command-caveat>`；
+- `<command-name>`；
+- `<local-command-stdout>`；
+- `<bash-input>` 和 `<bash-stdout>`。
+
+主会话与 `subagents` 文件必须分别解析，不自动把 sidechain 合并到主会话。
+
 ## 明确排除的内容
 
 以下内容不进入 clean transcript：

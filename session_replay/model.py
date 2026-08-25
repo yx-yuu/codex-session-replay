@@ -11,7 +11,7 @@ FORMAT_VERSION = 1
 
 @dataclass
 class SessionMetadata:
-    """Metadata copied from ``session_meta`` when it is available."""
+    """Metadata copied from the source session when it is available."""
 
     session_id: str | None
     started_at: str | None
@@ -20,6 +20,7 @@ class SessionMetadata:
     source_file: str
     cli_version: str | None = None
     model_provider: str | None = None
+    source_format: str = "codex"
 
 
 @dataclass
@@ -130,6 +131,7 @@ class CleanSession:
                 "source_file": self.metadata.source_file,
                 "cli_version": self.metadata.cli_version,
                 "model_provider": self.metadata.model_provider,
+                "source_format": self.metadata.source_format,
             },
             "turns": [
                 {

@@ -19,6 +19,31 @@ INTRODUCTION = (
     "> Treat this as historical context, not the current repository state."
 )
 
+CLAUDE_INTRODUCTION = (
+    "> This is a mechanically filtered transcript of a previous Claude Code session.\n"
+    "> User messages and Claude final answers are preserved as content from the original session.\n"
+    "> Markdown headings inside messages are shifted to keep the replay outline readable.\n"
+    "> Thinking, tool calls, tool results and execution logs were removed.\n"
+    "> No LLM summarization was used.\n"
+    "> Treat this as historical context, not the current repository state."
+)
+
+
+def _replay_title(session: CleanSession) -> str:
+    return (
+        "Claude Code Session Replay"
+        if session.metadata.source_format == "claude"
+        else "Codex Session Replay"
+    )
+
+
+def _introduction(session: CleanSession) -> str:
+    return CLAUDE_INTRODUCTION if session.metadata.source_format == "claude" else INTRODUCTION
+
+
+def _assistant_label(session: CleanSession) -> str:
+    return "Claude" if session.metadata.source_format == "claude" else "Codex"
+
 
 _FENCE_RE = re.compile(r"^( {0,3})([`~]{3,})(.*)$")
 _ATX_HEADING_RE = re.compile(r"^( {0,3})(#{1,6})([ \t].*)?$")
@@ -238,10 +263,16 @@ def render_front_matter(session: CleanSession) -> str:
     """Render deterministic YAML metadata without a conversion timestamp."""
 
     metadata = session.metadata
+    document_type = (
+        "claude-code-session-replay"
+        if metadata.source_format == "claude"
+        else "codex-session-replay"
+    )
     lines = [
         "---",
-        "type: codex-session-replay",
+        f"type: {document_type}",
         f"format_version: {FORMAT_VERSION}",
+        f"source_format: {_yaml_value(metadata.source_format)}",
         f"session_id: {_yaml_value(metadata.session_id)}",
         f"source: {_yaml_value(metadata.source_file)}",
         f"source_session_started_at: {_yaml_value(metadata.started_at)}",
@@ -277,6 +308,7 @@ def render_turn(
     number: int,
     *,
     include_source_comments: bool = False,
+    assistant_label: str = "Codex",
 ) -> str:
     """Render one turn with trace metadata optional and headings rebased."""
 
@@ -298,7 +330,7 @@ def render_turn(
         chunks.append(rebase_markdown_headings(message.text))
 
     if turn.final_answer is not None:
-        chunks.append("### Codex")
+        chunks.append(f"### {assistant_label}")
         if include_source_comments:
             chunks.append(
                 _source_comment(
@@ -331,13 +363,14 @@ def render_markdown(
     prefix_chunks: list[str] = []
     if include_front_matter:
         prefix_chunks.append(render_front_matter(session))
-    prefix_chunks.extend(["# Codex Session Replay", INTRODUCTION])
+    prefix_chunks.extend([f"# {_replay_title(session)}", _introduction(session)])
     prefix = "\n\n".join(prefix_chunks)
     rendered_turns = [
         render_turn(
             turn,
             number,
             include_source_comments=include_source_comments,
+            assistant_label=_assistant_label(session),
         )
         for number, turn in selected_turns
     ]
@@ -362,8 +395,8 @@ def render_split_index(
 
     lines = [
         render_front_matter(session),
-        "# Codex Session Replay",
-        INTRODUCTION,
+        f"# {_replay_title(session)}",
+        _introduction(session),
         "## Parts",
     ]
     for part in parts:

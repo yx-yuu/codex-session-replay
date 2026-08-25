@@ -879,10 +879,49 @@ class _StreamingParser:
             self.warnings.append(message)
 
 
-def parse_session(path: str | Path) -> CleanSession:
+def _parse_codex_session(path: str | Path) -> CleanSession:
     """Parse a Codex JSONL file with bounded raw-event memory."""
 
     source_path = Path(path)
     if not source_path.is_file():
         raise SessionParseError(f"input session does not exist or is not a file: {source_path}")
     return _StreamingParser(source_path).parse()
+
+
+def _detect_source_format(path: Path) -> str:
+    """Detect the source family from the first non-empty JSONL event."""
+
+    from .claude_parser import CLAUDE_TOP_LEVEL_TYPES
+
+    with path.open("r", encoding="utf-8-sig", newline="") as handle:
+        for line in handle:
+            if not line.strip():
+                continue
+            try:
+                event = json.loads(line)
+            except json.JSONDecodeError:
+                return "codex"
+            if isinstance(event, dict) and event.get("type") in CLAUDE_TOP_LEVEL_TYPES:
+                return "claude"
+            return "codex"
+    return "codex"
+
+
+def parse_session(
+    path: str | Path,
+    *,
+    source_format: str = "auto",
+) -> CleanSession:
+    """Parse a Codex or Claude Code JSONL file into the clean model."""
+
+    if source_format not in {"auto", "codex", "claude"}:
+        raise ValueError("source_format must be one of: auto, codex, claude")
+    source_path = Path(path)
+    if not source_path.is_file():
+        raise SessionParseError(f"input session does not exist or is not a file: {source_path}")
+    detected = _detect_source_format(source_path) if source_format == "auto" else source_format
+    if detected == "claude":
+        from .claude_parser import parse_claude_session
+
+        return parse_claude_session(source_path)
+    return _parse_codex_session(source_path)

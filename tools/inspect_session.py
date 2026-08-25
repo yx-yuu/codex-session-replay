@@ -28,6 +28,9 @@ def inspect(path: Path) -> dict[str, Any]:
     item_phases = Counter()
     event_msg_payload_types = Counter()
     response_item_payload_types = Counter()
+    message_roles = Counter()
+    message_types = Counter()
+    message_content_types = Counter()
     turn_ids = Counter()
     timestamps = 0
     ordinals: list[int] = []
@@ -59,6 +62,17 @@ def inspect(path: Path) -> dict[str, Any]:
 
             payload = event.get("payload")
             if not isinstance(payload, dict):
+                message = event.get("message")
+                if isinstance(message, dict):
+                    _count(message_roles, message.get("role"))
+                    _count(message_types, message.get("type"))
+                    content = message.get("content")
+                    content_parts = content if isinstance(content, list) else [content]
+                    for part in content_parts:
+                        if isinstance(part, dict):
+                            _count(message_content_types, part.get("type"))
+                        elif isinstance(part, str):
+                            _count(message_content_types, "<string>")
                 continue
             _count(payload_types, payload.get("type"))
             _count(payload_roles, payload.get("role"))
@@ -83,6 +97,18 @@ def inspect(path: Path) -> dict[str, Any]:
             if event_type == "response_item":
                 _count(response_item_payload_types, payload.get("type"))
 
+            message = event.get("message")
+            if isinstance(message, dict):
+                _count(message_roles, message.get("role"))
+                _count(message_types, message.get("type"))
+                content = message.get("content")
+                content_parts = content if isinstance(content, list) else [content]
+                for part in content_parts:
+                    if isinstance(part, dict):
+                        _count(message_content_types, part.get("type"))
+                    elif isinstance(part, str):
+                        _count(message_content_types, "<string>")
+
     return {
         "file": str(path),
         "file_bytes": path.stat().st_size,
@@ -97,6 +123,9 @@ def inspect(path: Path) -> dict[str, Any]:
         "event_msg.item.type": dict(item_types),
         "event_msg.item.phase": dict(item_phases),
         "response_item.payload.type": dict(response_item_payload_types),
+        "message.role": dict(message_roles),
+        "message.type": dict(message_types),
+        "message.content.type": dict(message_content_types),
         "turn_id": {
             "distinct": len(turn_ids) - (1 if "<missing>" in turn_ids else 0),
             "missing_count": turn_ids.get("<missing>", 0),

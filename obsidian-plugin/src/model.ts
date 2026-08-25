@@ -8,6 +8,7 @@ export interface SessionMetadata {
   sourceFile: string;
   cliVersion: string | null;
   modelProvider: string | null;
+  sourceFormat: "codex" | "claude";
 }
 export interface UserMessage {
   text: string;

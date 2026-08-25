@@ -623,6 +623,191 @@ class SessionReplayTests(unittest.TestCase):
         self.assertIn("user-2", second)
         self.assertIn("answer-2", second)
 
+    def test_claude_code_session_filters_tools_and_ide_context(self) -> None:
+        events = [
+            {
+                "type": "mode",
+                "mode": "default",
+                "sessionId": "claude-session",
+            },
+            {
+                "type": "user",
+                "uuid": "user-1",
+                "sessionId": "claude-session",
+                "timestamp": "2026-08-26T00:00:01Z",
+                "cwd": "/tmp/project",
+                "version": "1.2.3",
+                "message": {
+                    "role": "user",
+                    "content": [
+                        {
+                            "type": "text",
+                            "text": "<ide_opened_file>ignore this IDE context</ide_opened_file>",
+                        },
+                        {"type": "text", "text": "请检查这个项目"},
+                    ],
+                },
+            },
+            {
+                "type": "assistant",
+                "uuid": "assistant-thinking-1",
+                "sessionId": "claude-session",
+                "timestamp": "2026-08-26T00:00:02Z",
+                "message": {
+                    "id": "message-1",
+                    "role": "assistant",
+                    "model": "claude-test",
+                    "content": [{"type": "thinking", "thinking": "do not keep"}],
+                    "stop_reason": "tool_use",
+                },
+            },
+            {
+                "type": "assistant",
+                "uuid": "assistant-tool-1",
+                "sessionId": "claude-session",
+                "timestamp": "2026-08-26T00:00:03Z",
+                "message": {
+                    "id": "message-2",
+                    "role": "assistant",
+                    "content": [
+                        {"type": "text", "text": "先读取项目文件"},
+                        {"type": "tool_use", "id": "tool-1", "name": "Read", "input": {}},
+                    ],
+                    "stop_reason": "tool_use",
+                },
+            },
+            {
+                "type": "user",
+                "uuid": "tool-result-1",
+                "sessionId": "claude-session",
+                "sourceToolAssistantUUID": "assistant-tool-1",
+                "message": {
+                    "role": "user",
+                    "content": [
+                        {"type": "tool_result", "tool_use_id": "tool-1", "content": "noise"}
+                    ],
+                },
+            },
+            {
+                "type": "assistant",
+                "uuid": "assistant-final-1",
+                "sessionId": "claude-session",
+                "timestamp": "2026-08-26T00:00:04Z",
+                "message": {
+                    "id": "message-3",
+                    "role": "assistant",
+                    "content": [{"type": "text", "text": "检查完成。"}],
+                    "stop_reason": "end_turn",
+                },
+            },
+            {
+                "type": "user",
+                "uuid": "command-noise",
+                "sessionId": "claude-session",
+                "message": {
+                    "role": "user",
+                    "content": [{"type": "text", "text": "<command-name>/config</command-name>"}],
+                },
+            },
+            {
+                "type": "user",
+                "uuid": "user-2",
+                "sessionId": "claude-session",
+                "timestamp": "2026-08-26T00:00:05Z",
+                "message": {
+                    "role": "user",
+                    "content": [
+                        {"type": "text", "text": "<ide_selection>ignore selected code</ide_selection>"},
+                        {"type": "text", "text": "继续说明结果"},
+                    ],
+                },
+            },
+            {
+                "type": "assistant",
+                "uuid": "assistant-final-2",
+                "sessionId": "claude-session",
+                "timestamp": "2026-08-26T00:00:06Z",
+                "message": {
+                    "id": "message-4",
+                    "role": "assistant",
+                    "content": [{"type": "text", "text": "第二个结果。"}],
+                    "stop_reason": "end_turn",
+                },
+            },
+        ]
+        path = self.root / "claude-session.jsonl"
+        write_events(path, events)
+
+        session = parse_session(path)
+
+        self.assertEqual(session.metadata.source_format, "claude")
+        self.assertEqual(session.metadata.session_id, "claude-session")
+        self.assertEqual(session.metadata.model, "claude-test")
+        self.assertEqual([turn.turn_id for turn in session.turns], ["user-1", "user-2"])
+        self.assertEqual(
+            [message.text for turn in session.turns for message in turn.user_messages],
+            ["请检查这个项目", "继续说明结果"],
+        )
+        self.assertEqual(
+            [turn.final_answer.text for turn in session.turns if turn.final_answer is not None],
+            ["检查完成。", "第二个结果。"],
+        )
+        self.assertEqual(session.statistics.final_answer_count, 2)
+        self.assertEqual(session.statistics.unfinished_turn_count, 0)
+        markdown = render_markdown(session)
+        self.assertIn("# Claude Code Session Replay", markdown)
+        self.assertIn("请检查这个项目", markdown)
+        self.assertIn("第二个结果。", markdown)
+        self.assertNotIn("ignore this IDE context", markdown)
+        self.assertNotIn("先读取项目文件", markdown)
+        self.assertNotIn("noise", markdown)
+        self.assertNotIn("/config", markdown)
+
+        canonical = json.loads(render_json(session))
+        self.assertEqual(canonical["session"]["source_format"], "claude")
+
+        stdout = io.StringIO()
+        with contextlib.redirect_stdout(stdout), contextlib.redirect_stderr(io.StringIO()):
+            exit_code = main(
+                [
+                    "replay",
+                    str(path),
+                    "--stdout",
+                    "--source-format",
+                    "claude",
+                ]
+            )
+        self.assertEqual(exit_code, 0)
+        self.assertIn("# Claude Code Session Replay", stdout.getvalue())
+
+    def test_claude_code_unfinished_tool_turn_is_not_promoted_to_final(self) -> None:
+        events = [
+            {
+                "type": "user",
+                "uuid": "user-open",
+                "sessionId": "claude-open",
+                "message": {"role": "user", "content": "继续未完成任务"},
+            },
+            {
+                "type": "assistant",
+                "uuid": "assistant-open",
+                "sessionId": "claude-open",
+                "message": {
+                    "role": "assistant",
+                    "content": [{"type": "text", "text": "我先检查一下"}],
+                    "stop_reason": "tool_use",
+                },
+            },
+        ]
+        path = self.root / "claude-open.jsonl"
+        write_events(path, events)
+
+        session = parse_session(path)
+
+        self.assertEqual(len(session.turns), 1)
+        self.assertIsNone(session.turns[0].final_answer)
+        self.assertEqual(session.statistics.unfinished_turn_count, 1)
+
 
 if __name__ == "__main__":
     unittest.main()

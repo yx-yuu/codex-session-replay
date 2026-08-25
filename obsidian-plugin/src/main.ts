@@ -243,7 +243,9 @@ export default class CodexSessionReplayPlugin extends Plugin {
         : `\nWarnings: ${session.warnings.length}`;
     new Notice(
       [
-        "Codex replay exported",
+        session.metadata.sourceFormat === "claude"
+          ? "Claude Code replay exported"
+          : "Codex replay exported",
         outputPath,
         `${statistics.cleanTurnCount} turns · ${statistics.userMessageCount} users · ${statistics.finalAnswerCount} finals`,
         `${statistics.unfinishedTurnCount} unfinished · reduction ${formatRatio(statistics.reductionRatio)}${warningText}`,

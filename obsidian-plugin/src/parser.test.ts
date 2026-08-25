@@ -340,4 +340,145 @@ describe("Codex JSONL parser", () => {
       EmptySessionError,
     );
   });
+
+  it("detects Claude Code sessions and removes IDE context and tool traffic", () => {
+    const events: Record<string, unknown>[] = [
+      { type: "mode", mode: "default", sessionId: "claude-session" },
+      {
+        type: "user",
+        uuid: "user-1",
+        sessionId: "claude-session",
+        timestamp: "2026-08-26T00:00:01Z",
+        cwd: "/tmp/project",
+        version: "1.2.3",
+        message: {
+          role: "user",
+          content: [
+            { type: "text", text: "<ide_opened_file>ignore this IDE context</ide_opened_file>" },
+            { type: "text", text: "请检查这个项目" },
+          ],
+        },
+      },
+      {
+        type: "assistant",
+        uuid: "assistant-tool-1",
+        sessionId: "claude-session",
+        message: {
+          id: "message-1",
+          role: "assistant",
+          model: "claude-test",
+          content: [
+            { type: "thinking", thinking: "do not keep" },
+            { type: "text", text: "先读取项目文件" },
+            { type: "tool_use", id: "tool-1", name: "Read", input: {} },
+          ],
+          stop_reason: "tool_use",
+        },
+      },
+      {
+        type: "user",
+        uuid: "tool-result-1",
+        sessionId: "claude-session",
+        sourceToolAssistantUUID: "assistant-tool-1",
+        message: {
+          role: "user",
+          content: [{ type: "tool_result", tool_use_id: "tool-1", content: "noise" }],
+        },
+      },
+      {
+        type: "assistant",
+        uuid: "assistant-final-1",
+        sessionId: "claude-session",
+        timestamp: "2026-08-26T00:00:04Z",
+        message: {
+          id: "message-2",
+          role: "assistant",
+          content: [{ type: "text", text: "检查完成。" }],
+          stop_reason: "end_turn",
+        },
+      },
+      {
+        type: "user",
+        uuid: "command-noise",
+        sessionId: "claude-session",
+        message: {
+          role: "user",
+          content: [{ type: "text", text: "<command-name>/config</command-name>" }],
+        },
+      },
+      {
+        type: "user",
+        uuid: "user-2",
+        sessionId: "claude-session",
+        message: {
+          role: "user",
+          content: [
+            { type: "text", text: "<ide_selection>ignore selected code</ide_selection>" },
+            { type: "text", text: "继续说明结果" },
+          ],
+        },
+      },
+      {
+        type: "assistant",
+        uuid: "assistant-final-2",
+        sessionId: "claude-session",
+        message: {
+          id: "message-3",
+          role: "assistant",
+          content: [{ type: "text", text: "第二个结果。" }],
+          stop_reason: "end_turn",
+        },
+      },
+    ];
+    const raw = `${events.map((event) => JSON.stringify(event)).join("\n")}\n`;
+
+    const session = parseSession(raw, "claude.jsonl");
+    const markdown = renderMarkdown(session);
+
+    expect(session.metadata.sourceFormat).toBe("claude");
+    expect(session.metadata.sessionId).toBe("claude-session");
+    expect(session.metadata.model).toBe("claude-test");
+    expect(session.turns.map((turn) => turn.turnId)).toEqual(["user-1", "user-2"]);
+    expect(session.turns.map((turn) => turn.userMessages[0].text)).toEqual([
+      "请检查这个项目",
+      "继续说明结果",
+    ]);
+    expect(session.turns.map((turn) => turn.finalAnswer?.text)).toEqual([
+      "检查完成。",
+      "第二个结果。",
+    ]);
+    expect(markdown).toContain("# Claude Code Session Replay");
+    expect(markdown).not.toContain("ignore this IDE context");
+    expect(markdown).not.toContain("先读取项目文件");
+    expect(markdown).not.toContain("noise");
+    expect(markdown).not.toContain("/config");
+  });
+
+  it("keeps a Claude Code turn unfinished when the last assistant message requests a tool", () => {
+    const events: Record<string, unknown>[] = [
+      {
+        type: "user",
+        uuid: "user-open",
+        sessionId: "claude-open",
+        message: { role: "user", content: "继续未完成任务" },
+      },
+      {
+        type: "assistant",
+        uuid: "assistant-open",
+        sessionId: "claude-open",
+        message: {
+          role: "assistant",
+          content: [{ type: "text", text: "我先检查一下" }],
+          stop_reason: "tool_use",
+        },
+      },
+    ];
+    const raw = `${events.map((event) => JSON.stringify(event)).join("\n")}\n`;
+
+    const session = parseSession(raw, "claude-open.jsonl");
+
+    expect(session.turns).toHaveLength(1);
+    expect(session.turns[0].finalAnswer).toBeNull();
+    expect(session.statistics.unfinishedTurnCount).toBe(1);
+  });
 });

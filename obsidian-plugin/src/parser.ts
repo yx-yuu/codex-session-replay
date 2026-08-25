@@ -70,6 +70,55 @@ const RUNTIME_USER_MESSAGE_PREFIXES = [
   "<turn_aborted>\nThe user interrupted the previous turn on purpose.",
 ];
 
+export type SessionSourceFormat = "auto" | "codex" | "claude";
+
+const CLAUDE_TOP_LEVEL_TYPES = new Set([
+  "assistant",
+  "attachment",
+  "atis-latch",
+  "ai-title",
+  "custom-title",
+  "file-history-delta",
+  "file-history-snapshot",
+  "last-prompt",
+  "mode",
+  "permission-mode",
+  "progress",
+  "queue-operation",
+  "summary",
+  "system",
+  "user",
+]);
+
+const CLAUDE_RUNTIME_USER_MARKERS = [
+  "<ide_opened_file>",
+  "<ide_selection>",
+  "<task-notification>",
+  "<fork-boilerplate>",
+  "<local-command-caveat>",
+  "<command-name>",
+  "<local-command-stdout>",
+  "<bash-input>",
+  "<bash-stdout>",
+];
+
+const CLAUDE_FINAL_STOP_REASONS = new Set(["end_turn", "stop_sequence"]);
+
+interface ClaudeFinalCandidate {
+  text: string;
+  timestamp: string | null;
+  sourceLine: number;
+  messageId: string | null;
+  stopReason: string | null;
+}
+
+interface ClaudeTurnAccumulator {
+  turnId: string | null;
+  userMessages: UserMessage[];
+  finalCandidates: ClaudeFinalCandidate[];
+  startedAt: string | null;
+}
+
 export class SessionParseError extends Error {
   constructor(message: string) {
     super(message);
@@ -164,6 +213,46 @@ function metadataTurnId(payload: JsonRecord): string | null {
   return null;
 }
 
+function nonEmptyString(value: unknown): string | null {
+  const result = getString(value);
+  return result !== null && result.length > 0 ? result : null;
+}
+
+function claudeMessage(event: JsonRecord): JsonRecord | null {
+  return asRecord(event.message);
+}
+
+function claudeTextBlocks(message: JsonRecord): string[] {
+  const values = Array.isArray(message.content) ? message.content : [message.content];
+  const result: string[] = [];
+  for (const value of values) {
+    if (typeof value === "string") {
+      result.push(value);
+      continue;
+    }
+    const block = asRecord(value);
+    if (block !== null && block.type === "text" && typeof block.text === "string") {
+      result.push(block.text);
+    }
+  }
+  return result;
+}
+
+function isClaudeRuntimeUserText(text: string): boolean {
+  const normalized = text.trimStart();
+  return CLAUDE_RUNTIME_USER_MARKERS.some((marker) => normalized.startsWith(marker));
+}
+
+function extractClaudeUserText(message: JsonRecord): string | null {
+  const parts = claudeTextBlocks(message).filter((text) => !isClaudeRuntimeUserText(text));
+  return parts.length === 0 ? null : parts.join("");
+}
+
+function extractClaudeAssistantText(message: JsonRecord): string | null {
+  const parts = claudeTextBlocks(message);
+  return parts.length === 0 ? null : parts.join("");
+}
+
 function stableSerialize(value: unknown): string {
   if (Array.isArray(value)) {
     return `[${value.map((item) => stableSerialize(item)).join(",")}]`;
@@ -208,6 +297,7 @@ class StreamingSessionParser {
     sourceFile: "",
     cliVersion: null,
     modelProvider: null,
+    sourceFormat: "codex",
   };
   readonly turns = new Map<TurnKey, TurnAccumulator>();
   readonly messageToTurn = new Map<string, TurnKey>();
@@ -332,6 +422,7 @@ class StreamingSessionParser {
     this.metadata.model = getString(payload.model) ?? modelProvider;
     this.metadata.cliVersion = getString(payload.cli_version);
     this.metadata.modelProvider = modelProvider;
+    this.metadata.sourceFormat = "codex";
   }
 
   private consumeEventMessage(
@@ -882,6 +973,320 @@ class StreamingSessionParser {
   }
 }
 
-export function parseSession(input: string, sourceFile: string): CleanSession {
-  return new StreamingSessionParser(sourceFile).parse(input);
+class ClaudeSessionParser {
+  readonly sourceFile: string;
+  readonly metadata: SessionMetadata = {
+    sessionId: null,
+    startedAt: null,
+    cwd: null,
+    model: null,
+    sourceFile: "",
+    cliVersion: null,
+    modelProvider: null,
+    sourceFormat: "claude",
+  };
+  readonly turns: ClaudeTurnAccumulator[] = [];
+  readonly warnings: string[] = [];
+  readonly strictErrors: string[] = [];
+  readonly seenEventKeys = new Map<string, string>();
+  readonly canonicalSourceLines = new Set<number>();
+  readonly eventTypeCounts: Record<string, number> = {};
+  readonly payloadTypeCounts: Record<string, number> = {};
+  currentTurn: ClaudeTurnAccumulator | null = null;
+  sourceLineCount = 0;
+  unknownEventCount = 0;
+  duplicateEventCount = 0;
+
+  constructor(sourceFile: string) {
+    this.sourceFile = sourceFile;
+    this.metadata.sourceFile = sourceFile;
+  }
+
+  parse(input: string): CleanSession {
+    for (const { lineNumber, line } of iterateLines(input)) {
+      this.sourceLineCount = lineNumber;
+      let parsed: unknown;
+      try {
+        parsed = JSON.parse(line);
+      } catch (error) {
+        const message = error instanceof Error ? error.message : "invalid JSON";
+        throw new MalformedJSONError(this.sourceFile, lineNumber, message);
+      }
+      this.consumeEvent(parsed, lineNumber);
+    }
+
+    this.finishCurrentTurn();
+    const session = this.buildSession(sourceBytes(input));
+    if (!session.turns.some((turn) => turn.userMessages.length > 0 || turn.finalAnswer !== null)) {
+      throw new EmptySessionError(this.sourceFile);
+    }
+    return session;
+  }
+
+  private consumeEvent(value: unknown, lineNumber: number): void {
+    const event = asRecord(value);
+    if (event === null) {
+      this.unknownEventCount += 1;
+      return;
+    }
+
+    const eventType = getString(event.type);
+    increment(this.eventTypeCounts, event.type);
+    if (eventType === null || !CLAUDE_TOP_LEVEL_TYPES.has(eventType)) {
+      this.unknownEventCount += 1;
+      return;
+    }
+
+    const duplicateKey = this.duplicateKey(event, eventType);
+    if (duplicateKey !== null) {
+      const fingerprint = stableSerialize(event);
+      const previous = this.seenEventKeys.get(duplicateKey);
+      if (previous !== undefined) {
+        this.duplicateEventCount += 1;
+        if (previous !== fingerprint) {
+          this.warn(`line ${lineNumber}: duplicate event key ${duplicateKey} has different content`);
+        }
+        return;
+      }
+      this.seenEventKeys.set(duplicateKey, fingerprint);
+    }
+
+    this.observeMetadata(event);
+    if (eventType === "user") {
+      this.consumeUser(event, lineNumber);
+    } else if (eventType === "assistant") {
+      this.consumeAssistant(event, lineNumber);
+    }
+  }
+
+  private duplicateKey(event: JsonRecord, eventType: string): string | null {
+    const eventId = nonEmptyString(event.uuid);
+    return eventId === null ? null : `${eventType}:${eventId}`;
+  }
+
+  private observeMetadata(event: JsonRecord): void {
+    if (this.metadata.sessionId === null) {
+      this.metadata.sessionId =
+        nonEmptyString(event.sessionId) ?? nonEmptyString(event.session_id);
+    }
+    if (this.metadata.startedAt === null) {
+      this.metadata.startedAt = getTimestamp(event);
+    }
+    if (this.metadata.cwd === null) {
+      this.metadata.cwd = nonEmptyString(event.cwd);
+    }
+    if (this.metadata.cliVersion === null) {
+      this.metadata.cliVersion = nonEmptyString(event.version);
+    }
+    const message = claudeMessage(event);
+    if (this.metadata.model === null && message !== null) {
+      this.metadata.model = nonEmptyString(message.model);
+    }
+  }
+
+  private consumeUser(event: JsonRecord, lineNumber: number): void {
+    const message = claudeMessage(event);
+    if (message === null || getString(message.role) !== "user") {
+      return;
+    }
+    const text = extractClaudeUserText(message);
+    if (text === null) {
+      return;
+    }
+
+    this.finishCurrentTurn();
+    const turnId = nonEmptyString(event.uuid);
+    const turn: ClaudeTurnAccumulator = {
+      turnId,
+      userMessages: [],
+      finalCandidates: [],
+      startedAt: getTimestamp(event),
+    };
+    turn.userMessages.push({
+      text,
+      timestamp: getTimestamp(event),
+      ordinal: null,
+      turnId,
+      sourceLine: lineNumber,
+      messageId: nonEmptyString(event.uuid),
+    });
+    this.currentTurn = turn;
+  }
+
+  private consumeAssistant(event: JsonRecord, lineNumber: number): void {
+    const message = claudeMessage(event);
+    if (message === null || getString(message.role) !== "assistant") {
+      return;
+    }
+    const text = extractClaudeAssistantText(message);
+    if (text === null) {
+      return;
+    }
+
+    if (this.currentTurn === null) {
+      this.currentTurn = {
+        turnId: null,
+        userMessages: [],
+        finalCandidates: [],
+        startedAt: null,
+      };
+    }
+    this.currentTurn.finalCandidates.push({
+      text,
+      timestamp: getTimestamp(event),
+      sourceLine: lineNumber,
+      messageId: nonEmptyString(message.id) ?? nonEmptyString(event.uuid),
+      stopReason: nonEmptyString(message.stop_reason),
+    });
+  }
+
+  private finishCurrentTurn(): void {
+    if (this.currentTurn === null) {
+      return;
+    }
+    this.turns.push(this.currentTurn);
+    this.currentTurn = null;
+  }
+
+  private chooseFinal(
+    turn: ClaudeTurnAccumulator,
+  ): { candidate: ClaudeFinalCandidate; sourceKind: string } | null {
+    if (turn.finalCandidates.length === 0) {
+      return null;
+    }
+
+    const explicit = turn.finalCandidates.filter((candidate) =>
+      candidate.stopReason !== null && CLAUDE_FINAL_STOP_REASONS.has(candidate.stopReason),
+    );
+    let chosen: ClaudeFinalCandidate;
+    let sourceKind: string;
+    if (explicit.length > 0) {
+      chosen = explicit[explicit.length - 1];
+      sourceKind = "claude_assistant_final";
+    } else {
+      chosen = turn.finalCandidates[turn.finalCandidates.length - 1];
+      if (chosen.stopReason === "tool_use") {
+        return null;
+      }
+      sourceKind = "claude_assistant_fallback";
+      this.warn(
+        `turn ${turn.turnId ?? "<unknown>"} had no explicit final stop reason; used the last assistant text`,
+      );
+    }
+
+    const candidates = explicit.length > 0 ? explicit : turn.finalCandidates;
+    const texts = new Set(candidates.map((candidate) => candidate.text));
+    if (texts.size > 1) {
+      const warning =
+        `turn ${turn.turnId ?? "<unknown>"} has inconsistent Claude final answer sources`;
+      this.warn(warning);
+      this.strictErrors.push(warning);
+    }
+    return { candidate: chosen, sourceKind };
+  }
+
+  private buildSession(bytes: number): CleanSession {
+    const cleanTurns: CleanTurn[] = [];
+    for (const accumulator of this.turns) {
+      const chosen = this.chooseFinal(accumulator);
+      let finalAnswer: FinalAnswer | null = null;
+      let completedAt: string | null = null;
+      if (chosen !== null) {
+        finalAnswer = {
+          text: chosen.candidate.text,
+          timestamp: chosen.candidate.timestamp,
+          ordinal: null,
+          turnId: accumulator.turnId,
+          sourceLine: chosen.candidate.sourceLine,
+          sourceKind: chosen.sourceKind,
+          messageId: chosen.candidate.messageId,
+        };
+        completedAt = chosen.candidate.timestamp;
+        this.canonicalSourceLines.add(chosen.candidate.sourceLine);
+      }
+      if (accumulator.userMessages.length > 0 && finalAnswer === null) {
+        this.warn(
+          `turn ${accumulator.turnId ?? "<unknown>"} has UserMessage(s) but no final answer`,
+        );
+      }
+      for (const message of accumulator.userMessages) {
+        this.canonicalSourceLines.add(message.sourceLine);
+      }
+      cleanTurns.push({
+        turnId: accumulator.turnId,
+        userMessages: accumulator.userMessages,
+        finalAnswer,
+        startedAt: accumulator.startedAt,
+        completedAt,
+        firstOrdinal: null,
+        status: finalAnswer === null ? "unfinished" : "complete",
+      });
+    }
+
+    const statistics = createEmptyStatistics(bytes);
+    statistics.sourceLineCount = this.sourceLineCount;
+    statistics.cleanTurnCount = cleanTurns.length;
+    statistics.userMessageCount = cleanTurns.reduce(
+      (count, turn) => count + turn.userMessages.length,
+      0,
+    );
+    statistics.finalAnswerCount = cleanTurns.filter((turn) => turn.finalAnswer !== null).length;
+    statistics.unfinishedTurnCount = cleanTurns.filter((turn) => turn.finalAnswer === null).length;
+    statistics.ignoredEventCount = Math.max(
+      0,
+      this.sourceLineCount - this.canonicalSourceLines.size,
+    );
+    statistics.canonicalSourceLineCount = this.canonicalSourceLines.size;
+    statistics.duplicateEventCount = this.duplicateEventCount;
+    statistics.unknownEventCount = this.unknownEventCount;
+    statistics.eventTypeCounts = { ...this.eventTypeCounts };
+    statistics.payloadTypeCounts = { ...this.payloadTypeCounts };
+    statistics.warningsCount = this.warnings.length;
+    return {
+      metadata: { ...this.metadata },
+      turns: cleanTurns,
+      statistics,
+      warnings: [...this.warnings],
+      strictErrors: [...this.strictErrors],
+    };
+  }
+
+  private warn(message: string): void {
+    if (!this.warnings.includes(message)) {
+      this.warnings.push(message);
+    }
+  }
+}
+
+function detectSourceFormat(input: string): "codex" | "claude" {
+  for (const { line } of iterateLines(input)) {
+    if (line.trim().length === 0) {
+      continue;
+    }
+    let parsed: unknown;
+    try {
+      parsed = JSON.parse(line);
+    } catch {
+      return "codex";
+    }
+    const event = asRecord(parsed);
+    return event !== null && typeof event.type === "string" && CLAUDE_TOP_LEVEL_TYPES.has(event.type)
+      ? "claude"
+      : "codex";
+  }
+  return "codex";
+}
+
+export function parseSession(
+  input: string,
+  sourceFile: string,
+  sourceFormat: SessionSourceFormat = "auto",
+): CleanSession {
+  if (sourceFormat !== "auto" && sourceFormat !== "codex" && sourceFormat !== "claude") {
+    throw new Error("sourceFormat must be one of: auto, codex, claude");
+  }
+  const detected = sourceFormat === "auto" ? detectSourceFormat(input) : sourceFormat;
+  return detected === "claude"
+    ? new ClaudeSessionParser(sourceFile).parse(input)
+    : new StreamingSessionParser(sourceFile).parse(input);
 }
