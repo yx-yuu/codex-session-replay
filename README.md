@@ -221,7 +221,7 @@ Claude Code parser 会把包含真实文本的 <code>type: user</code> 记录作
 3. 选择 Markdown 或 JSON，必要时打开 Markdown 来源行号注释；
 4. 点击“开始转换”，界面会预览结果并把文件写到输出路径。
 
-默认输出到原始 JSONL 旁边：<code>SESSION.replay.md</code> 或 <code>SESSION.replay.json</code>。Windows 文件选择器可以直接访问 WSL 路径，例如 <code>\\\\wsl.localhost\\Ubuntu\\home\\yyx\\.claude\\projects\\...</code>。
+默认输出到本项目根目录：<code>SESSION.replay.md</code> 或 <code>SESSION.replay.json</code>，不会写回原始 JSONL 所在的 Codex / Claude Code 目录。Windows 文件选择器可以直接访问 WSL 路径，例如 <code>\\\\wsl.localhost\\Ubuntu\\home\\yyx\\.claude\\projects\\...</code>。
 
 该入口使用 Python 自带的 Tkinter，要求 Python 3.10+；<code>start_gui.bat</code> 会优先使用 <code>pyw</code> / <code>pythonw</code>，因此正常启动时不会额外保留命令行窗口。
 

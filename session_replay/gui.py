@@ -15,13 +15,18 @@ from .parser import SessionParseError, parse_session
 from .renderer import render_json, render_markdown
 
 
+PROJECT_ROOT = Path(__file__).resolve().parents[1]
+
+
 def default_output_path(session_path: Path, output_format: str) -> Path:
-    """Return the same default filename as the CLI."""
+    """Return the default output path inside the project root."""
 
     suffix = ".replay.md" if output_format == "markdown" else ".replay.json"
     if session_path.suffix.lower() == ".jsonl":
-        return session_path.with_suffix(suffix)
-    return session_path.with_name(session_path.name + suffix)
+        filename = session_path.with_suffix(suffix).name
+    else:
+        filename = session_path.name + suffix
+    return PROJECT_ROOT / filename
 
 
 def same_path(first: Path, second: Path) -> bool:
@@ -312,6 +317,7 @@ class ReplayApp(Tk):
         extension = ".md" if self.output_format.get() == "markdown" else ".json"
         selected = filedialog.asksaveasfilename(
             title="选择 replay 输出位置",
+            initialdir=str(PROJECT_ROOT),
             initialfile=default_output_path(input_path, self.output_format.get()).name,
             defaultextension=extension,
             filetypes=(("Markdown", "*.md"), ("JSON", "*.json"), ("All files", "*.*")),
