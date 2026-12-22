@@ -1,407 +1,398 @@
+<div align="center">
+
+
 # Codex Session Replay
 
-> 把 Codex 的原始 session JSONL，转换成可读、可检索、可交接的 clean transcript。
+**Transform raw Codex & Claude Code session JSONL logs into clean, readable, searchable, and handoff-ready transcripts.**
 
-Codex Session Replay 是一个本地运行的、确定性的 Codex / Claude Code 会话整理工具。它从两种工具的原始 JSONL 中提取真实用户消息和最终回答，生成适合人工复盘、长期归档、团队交接、Obsidian 管理和脚本处理的干净视图。
+[![Python 3.10+](https://img.shields.io/badge/Python-3.10%2B-3776AB?style=flat-square&logo=python&logoColor=white)](https://www.python.org/)
+[![Dependencies: Zero](https://img.shields.io/badge/Dependencies-Zero%20(Stdlib%20Only)-2EA44F?style=flat-square)](#quick-start)
+[![CLI Version](https://img.shields.io/badge/CLI-v0.1.0-0969DA?style=flat-square)](#current-status)
+[![Obsidian Plugin](https://img.shields.io/badge/Obsidian%20Plugin-v0.1.0-7C3AED?style=flat-square&logo=obsidian&logoColor=white)](#obsidian-plugin)
+[![Deterministic](https://img.shields.io/badge/Output-Deterministic%20%7C%20No%20LLM-111827?style=flat-square)](#why-use-it)
 
-它不调用 LLM，不总结，不做语义改写，也不把“看起来像对话”的运行时噪声混进结果。原始 JSONL 和 canonical JSON 永远保留精确正文；Markdown 是面向阅读的 derived view，会对消息中的标题层级做必要的结构化调整。
+*Local-First · Zero LLM · Zero Network · Deterministic · Markdown / JSON · Obsidian*
 
-**本地运行 · 零 LLM · 零网络依赖 · 确定性输出 · Markdown / JSON · Obsidian**
+[Overview](#the-problem) · [Quick Start](#quick-start) · [CLI Reference](#cli-reference) · [Windows GUI](#windows-desktop-gui) · [Obsidian Plugin](#obsidian-plugin) · [Development](#development--verification)
 
-## 它解决什么问题
+</div>
 
-Codex 或 Claude Code session 的原始 JSONL 适合机器记录，却不适合人直接阅读。一次任务可能同时包含：
+---
 
-- 用户真正提出的问题；
-- Codex 的最终回答；
-- reasoning、commentary、工具调用和命令执行日志；
-- harness 注入的环境、权限、skills、AGENTS 和其他上下文；
-- compaction、token、world、turn 等运行时信息；
-- 同一个 final answer 的多个底层表示。
+**Codex Session Replay** is a local, deterministic session converter for **Codex** and **Claude Code**. It extracts authentic user messages and final answers from raw `.jsonl` session logs, producing clean views tailored for human review, long-term archiving, team handoffs, Obsidian vaults, and downstream scripting.
 
-如果只是想回顾“我问了什么、Codex 最后给了什么答案”，直接阅读原始日志会非常嘈杂；把整份日志交给下一次 session，又会带来不必要的上下文和误读风险。
+It never calls an LLM, never summarizes, never rewrites your content, and never leaks runtime noise into your transcript. The original JSONL and canonical JSON always preserve exact text verbatim, while Markdown serves as a clean, reading-oriented derived view with safe heading-level adjustments.
 
-Codex Session Replay 把这件事变成一个可验证的转换：
+---
 
-~~~text
-Codex / Claude Code 原始 session.jsonl
-  ├─ reasoning / commentary / tool calls / execution logs
-  ├─ injected context / compaction / runtime metadata
-  └─ user messages + Codex final answers
+
+
+## The Problem
+
+Raw `.jsonl` logs from Codex and Claude Code are designed for machines, not humans. A single session typically mixes together:
+
+- Authentic user prompts and final assistant answers
+- Reasoning traces, commentary, tool calls, and command execution logs
+- Harness-injected context (environment, permissions, skills, `AGENTS`, etc.)
+- Runtime metadata (compaction, tokens, world state, turn metadata)
+- Multiple underlying representations of the exact same final answer
+
+Reading raw logs just to recall *"what did I ask, and what was the final answer?"* is noisy and exhausting—and pasting raw logs into a new session wastes context and invites misinterpretation.
+
+**Codex Session Replay** turns this into a clean, verifiable pipeline:
+
+```text
+Raw Codex / Claude Code session.jsonl
+  ├── reasoning / commentary / tool calls / execution logs   (filtered)
+  ├── injected context / compaction / runtime metadata       (filtered)
+  └── user messages + final answers                          (extracted)
                          │
                          ▼
-Codex Session Replay
-  ├─ Markdown：阅读、归档、交接、Obsidian
-  └─ JSON：脚本处理、索引和二次集成
-~~~
+               Codex Session Replay
+  ├── Markdown  ──▶  Reading, Archiving, Handoffs, Obsidian
+  └── JSON      ──▶  Scripting, Indexing, Integrations
+```
 
-## 为什么值得使用
+## Why Use It
 
-| 能力 | 对使用者的价值 |
-| --- | --- |
-| 原文保留 | 用户消息和最终回答的精确正文保存在 canonical JSON 和原始 JSONL 中，不被摘要、改写或“润色”改变 |
-| 确定性处理 | 同一输入在同一版本下得到稳定结果，便于复现、审阅和测试 |
-| 噪声隔离 | reasoning、commentary、工具调用、执行日志和注入上下文不会混入 clean transcript |
-| 可回溯 | Markdown 可通过显式 trace 选项携带 source line、ordinal、turn_id 和 final source 指针 |
-| 结构化输出 | 同一份 canonical session 可输出为 Markdown 或 JSON |
-| 长 session 友好 | 支持 streaming JSONL 解析、未完成 turn 保留和按完整 turn 拆分 |
-| 本地优先 | CLI 只依赖 Python 标准库；Obsidian 插件在 Vault 内独立运行，不调用 Python、网络或 LLM |
-| 不破坏原始数据 | CLI 禁止输出覆盖输入 JSONL；插件遇到同名 replay 时自动使用数字后缀 |
+| Feature                    | Value                                                        |
+| :------------------------- | :----------------------------------------------------------- |
+| **Verbatim Preservation**  | Exact user messages and final answers are preserved in canonical JSON and raw JSONL—no summarizing, rewriting, or "polishing". |
+| **Deterministic Output**   | Identical input always yields identical output for the same version, making reviews, diffs, and testing reliable. |
+| **Noise Isolation**        | Reasoning, commentary, tool calls, execution logs, and injected context never pollute the clean transcript. |
+| **Traceability**           | Optional `--with-source-comments` embeds source line numbers, ordinals, `turn_id`, and final source pointers in Markdown. |
+| **Structured Formats**     | Render the exact same canonical session model to clean Markdown or machine-readable JSON. |
+| **Long-Session Ready**     | Streaming JSONL parsing, preserved unfinished turns, and clean splitting along turn boundaries. |
+| **Local-First & Zero-Dep** | The CLI uses only the Python standard library; the Obsidian plugin runs natively inside your Vault with no Python, network, or LLM. |
+| **Non-Destructive**        | The CLI refuses to overwrite input JSONL files; the Obsidian plugin auto-appends numeric suffixes (`-1`, `-2`) on filename collisions. |
 
-## 你会得到什么
+---
 
-### Markdown replay
+## Output Formats
 
-默认输出为 <code>SESSION.replay.md</code>，适合直接阅读、搜索、归档或交给新的 Codex / Claude Code session 作为历史上下文。输出标题和 front matter 会标明来源是 Codex 还是 Claude Code。
+### 1. Markdown Replay (Default)
 
-每个 turn 会按以下结构呈现：
+Generates `SESSION.replay.md`—ready for reading, searching, archiving, or passing into a fresh Codex / Claude Code session as historical context. Both the title and YAML front matter clearly identify whether the source is **Codex** or **Claude Code**.
 
-~~~markdown
+```markdown
 ## Turn 1
 
 ### User
 
-原始用户消息
+Original user message
 
 ### Codex
 
-原始最终回答
-~~~
+Original final answer
+```
 
-输出还包含 YAML front matter，例如 session ID、开始时间、工作目录、模型和格式版本。为了保持正文干净，Markdown 默认不写隐藏 HTML source comments；需要审计或排查时，可以使用 <code>--with-source-comments</code> 显式开启。
+- **YAML Front Matter:** Includes session ID, start time, working directory, model, and format version.
+- **Clean by Default:** Hidden HTML source-pointer comments are omitted by default; pass `--with-source-comments` when auditing or debugging.
+- **Safe Heading Hierarchy:** ATX and Setext headings inside message bodies are shifted down by 3 levels (`#` → `####`, `##` → `#####`, `###` → `######`), reserving `H1`–`H3` for the replay title, turn headers, and role labels. Fenced code blocks, nested code fences inside blockquotes/lists, and indented code blocks are never altered.
 
-消息正文中的 ATX 和 Setext 标题会整体下移三级：正文里的 <code>#</code>、<code>##</code> 和 <code>###</code> 会分别变成 <code>####</code>、<code>#####</code> 和 <code>######</code>，Setext 的 H1/H2 也会转换到对应层级，从而把 <code>H1</code>、<code>H2</code>、<code>H3</code> 留给 replay 自己的标题、turn 和角色标签。普通代码围栏、blockquote/list 中嵌套的代码围栏，以及缩进代码中的 <code>#</code> 不会被修改。原始正文仍可从 canonical JSON 或原始 JSONL 中取得。
+> [!NOTE]
+> Because Markdown supports `H1`–`H6`, original `H4`–`H6` headings are clamped to `H6` after shifting. Exact, unmodified text is always available in the canonical JSON or original JSONL.
 
-Markdown 只有 H1–H6 六级标题，因此原始 H4–H6 在下移后会限制在 H6；如果原文使用了很深的标题层级，这几级可能合并。
+### 2. JSON Replay
 
-### JSON replay
+Pass `--format json` to export a stable, machine-readable schema containing:
 
-使用 <code>--format json</code> 可导出稳定的机器可读结构，包含：
+- Session metadata and `format_version`
+- Reconstructed turns with verbatim user messages and final answers
+- Per-message `source_line`, `ordinal`, `turn_id`, and `source_kind`
+- Completion status, statistics, warnings, and strict validation errors
 
-- session metadata；
-- 按 turn 重建的用户消息和 final answer；
-- 每条消息的 source line、ordinal、turn ID 和 source kind；
-- 完成状态、统计信息、warning 和 strict error；
-- <code>format_version</code>，便于后续脚本识别数据格式。
+### 3. Split Bundle (For Long Sessions)
 
-### Split bundle
+Pass `--split-turns N` to split long sessions cleanly at turn boundaries without ever cutting a message or final answer in half:
 
-对超长 session 使用 <code>--split-turns N</code>，生成一个不会截断 turn 的 Markdown bundle：
-
-~~~text
+```text
 session.replay/
-├─ index.md
-├─ part-001.md
-├─ part-002.md
-└─ metadata.json
-~~~
+├── index.md         # Navigation index
+├── part-001.md      # Up to N turns (including unfinished turns)
+├── part-002.md
+└── metadata.json    # Bundle metadata
+```
 
-每个 part 最多包含 <code>N</code> 个 turn（包括未完成 turn）；<code>index.md</code> 负责导航，<code>metadata.json</code> 保存 bundle 元数据。拆分只发生在 turn 边界，不会把一条用户消息或一条 final answer 从中间切开。
+---
 
-## 快速开始
+## Quick Start
 
-### 环境要求
+### Requirements
 
-- Python 3.10+
-- CLI 无第三方 Python 依赖
+- **Python 3.10+**
+- **Zero third-party Python dependencies**
 
-### 安装 CLI
+### Installation
 
-在仓库根目录执行：
+Run from the repository root:
 
-~~~bash
+```bash
 python -m pip install .
-~~~
+```
 
-如果只想在源码目录试用，也可以不安装，直接使用模块入口：
+Or run directly from source without installing:
 
-~~~bash
+```bash
 python -m session_replay replay path/to/SESSION.jsonl
-~~~
+```
 
-安装后，CLI 入口为 <code>codex-session-replay</code>；<code>session-replay</code> 是同一入口的兼容别名。
+Once installed, use `codex-session-replay` (or its compatibility alias `session-replay`).
 
-### 导出第一份 replay
+### Basic Usage
 
-~~~bash
+```bash
+# Default export -> path/to/SESSION.replay.md
 codex-session-replay replay path/to/SESSION.jsonl
-~~~
 
-默认生成：
-
-~~~text
-path/to/SESSION.replay.md
-~~~
-
-最常见的自定义方式：
-
-~~~bash
-# 指定输出文件
+# Specify a custom output file
 codex-session-replay replay SESSION.jsonl -o previous-session.md
 
-# 输出到标准输出，方便管道或临时查看
+# Write to stdout (great for pipes or quick inspection)
 codex-session-replay replay SESSION.jsonl --stdout
 
-# 导出机器可读 JSON
+# Export machine-readable JSON
 codex-session-replay replay SESSION.jsonl --format json -o SESSION.replay.json
 
-# Claude Code：自动识别来源
-codex-session-replay replay "\\\\wsl.localhost\\Ubuntu\\home\\yyx\\.claude\\projects\\-home-yyx-code-SemGuard\\SESSION.jsonl"
-
-# Claude Code：显式指定来源格式
-codex-session-replay replay "\\\\wsl.localhost\\Ubuntu\\home\\yyx\\.claude\\projects\\-home-yyx-code-SemGuard\\SESSION.jsonl" --source-format claude
-~~~
-
-命令完成后会报告源文件大小、输出大小、压缩比例、turn 数、用户消息数、final 数、未完成 turn 数和被忽略的事件数。
-
-## CLI 选项
-
-所有功能都通过一个简单的 <code>replay</code> 子命令提供：
-
-~~~text
-codex-session-replay replay SESSION.jsonl [options]
-~~~
-
-| 选项 | 作用 |
-| --- | --- |
-| <code>-o, --output PATH</code> | 指定输出文件；和 <code>--split-turns</code> 一起使用时指定输出目录 |
-| <code>--stdout</code> | 将 replay 写到标准输出；诊断信息写到标准错误 |
-| <code>--format markdown|json</code> | 选择 Markdown 或 JSON，默认是 Markdown |
-| <code>--split-turns N</code> | 按完整 turn 拆分 Markdown bundle，每个 part 最多 <code>N</code> 个 turn |
-| <code>--strict</code> | 当同一 turn 的多个 final representation 文本不一致时失败 |
-| <code>--source-format auto|codex|claude</code> | 指定输入来源格式，默认自动识别 |
-| <code>--with-source-comments</code> | Markdown 写入隐藏的 source pointer comments，适合 trace、审计和 schema 排查 |
-
-默认不写 source comments。旧的 <code>--no-source-comments</code> 仍作为兼容选项接受，但不会改变默认行为。
-
-### 长 session 拆分
-
-~~~bash
+# Split a long session into 20-turn chunks
 codex-session-replay replay SESSION.jsonl --split-turns 20 -o session-replay/
-~~~
 
-如果不指定 <code>-o</code>，默认生成 <code>SESSION.replay/</code>。输出目录包含 <code>index.md</code>、<code>part-*.md</code> 和 <code>metadata.json</code>。
+# Claude Code session (auto-detected)
+codex-session-replay replay "\\wsl.localhost\Ubuntu\home\<user>\.claude\projects\<project>\SESSION.jsonl"
 
-### 严格校验 final answer
+# Claude Code session (explicitly specified)
+codex-session-replay replay "\\wsl.localhost\Ubuntu\home\<user>\.claude\projects\<project>\SESSION.jsonl" --source-format claude
+```
 
-同一个 final answer 在真实 session 中可能同时出现在多个事件里。默认情况下，工具按以下优先级选出 canonical representation，并在文本冲突时给出 warning：
+After each run, the CLI prints a concise summary of source size, output size, compression ratio, turn count, user messages, final answers, unfinished turns, and ignored events.
 
-1. <code>response_item</code>
-2. <code>event_msg</code> 中的 <code>AgentMessage</code>
-3. <code>task_complete.last_agent_message</code>
+---
 
-如果这是审计、批处理或 CI 场景，可以启用：
+## CLI Reference
 
-~~~bash
+```text
+codex-session-replay replay SESSION.jsonl [options]
+```
+
+| Option                                | Description                                                  |
+| :------------------------------------ | :----------------------------------------------------------- |
+| `-o, --output PATH`                   | Target output file path (or output directory when used with `--split-turns`). |
+| `--stdout`                            | Write replay output to `stdout` and diagnostics to `stderr`. |
+| `--format markdown\|json`             | Choose output format (`markdown` by default).                |
+| `--split-turns N`                     | Split Markdown output into a multi-part bundle with at most `N` turns per part. |
+| `--strict`                            | Exit with an error if duplicate final-answer representations in the same turn disagree. |
+| `--source-format auto\|codex\|claude` | Specify the input log format (`auto` by default).            |
+| `--with-source-comments`              | Embed hidden HTML source-pointer comments in Markdown for tracing and auditing. |
+
+> [!TIP]
+> Source comments are disabled by default. The legacy `--no-source-comments` flag is still accepted for backward compatibility.
+
+### Strict Final-Answer Validation
+
+In real sessions, a single final answer may appear across multiple events. By default, the canonical representation is selected in the following priority order (emitting a warning on text conflicts):
+
+1. `response_item`
+2. `AgentMessage` inside `event_msg`
+3. `task_complete.last_agent_message`
+
+For CI, batch processing, or auditing workflows, enable `--strict` to fail immediately on any conflict:
+
+```bash
 codex-session-replay replay SESSION.jsonl --strict
-~~~
+```
 
-一旦发现重复 final 的文本不一致，命令会以失败状态结束，而不是静默接受冲突。
+### Working with Claude Code Sessions
 
-### Claude Code session
+Claude Code project sessions typically live under `~/.claude/projects/` in WSL and can be accessed on Windows via UNC paths such as:
 
-Claude Code 的项目会话通常位于 WSL 的 <code>~/.claude/projects/</code> 下，Windows 可以通过类似下面的 UNC 路径访问：
+```text
+\\wsl.localhost\Ubuntu\home\<user>\.claude\projects\
+```
 
-~~~text
-\\\\wsl.localhost\\Ubuntu\\home\\yyx\\.claude\\projects\\
-~~~
+Pass any main session `.jsonl` file directly to `replay`. Both the CLI and Obsidian plugin auto-detect Codex vs. Claude Code from the opening events (use `--source-format claude` if a file starts with uncommon events). Files inside `subagents/` can also be replayed individually without being mixed into the parent session.
 
-每个项目目录中的主会话 <code>.jsonl</code> 文件可以直接作为 <code>replay</code> 输入。插件和 CLI 默认会根据首个事件自动识别 Codex 或 Claude Code；如果文件开头包含不常见的事件，也可以使用 <code>--source-format claude</code> 显式指定。
+---
 
-Claude Code parser 会把包含真实文本的 <code>type: user</code> 记录作为用户消息，把带有 <code>end_turn</code> 或 <code>stop_sequence</code> 的最后 assistant 文本作为 final answer，并排除 thinking、tool_use、tool_result、IDE 上下文、命令元消息和任务通知。<code>subagents</code> 目录中的 JSONL 也可以单独传入进行 replay，不会被自动混入主会话。
+## Windows Desktop GUI
 
-## Windows 桌面入口
+Prefer not to use the command line? Double-click `start_gui.bat` in the repository root to launch the local desktop converter. It is a native Tkinter app—no browser, no web server, and no data ever leaves your machine.
 
-如果不想记命令，直接双击仓库根目录的 <code>start_gui.bat</code> 即可打开本地桌面转换界面。它不是 Web UI，不需要浏览器，也不会上传会话内容。
+1. Select a Codex or Claude Code `.jsonl` file (Windows file dialogs support WSL UNC paths directly).
+2. Keep source format on `auto`, or manually select `codex` / `claude`.
+3. Choose **Markdown** or **JSON**, and optionally toggle source line-number comments.
+4. Click **Convert** to preview the result and save the file.
 
-界面流程很短：
+Outputs are saved to the repository root (`SESSION.replay.md` or `SESSION.replay.json`) so your original Codex / Claude Code directories remain untouched. `start_gui.bat` prefers `pyw` / `pythonw` (Python 3.10+) to avoid leaving an extra console window open.
 
-1. 选择 Codex 或 Claude Code 的 <code>.jsonl</code>；
-2. 保持来源格式为 <code>auto</code>，或手动指定 <code>codex</code> / <code>claude</code>；
-3. 选择 Markdown 或 JSON，必要时打开 Markdown 来源行号注释；
-4. 点击“开始转换”，界面会预览结果并把文件写到输出路径。
+---
 
-默认输出到本项目根目录：<code>SESSION.replay.md</code> 或 <code>SESSION.replay.json</code>，不会写回原始 JSONL 所在的 Codex / Claude Code 目录。Windows 文件选择器可以直接访问 WSL 路径，例如 <code>\\\\wsl.localhost\\Ubuntu\\home\\yyx\\.claude\\projects\\...</code>。
+## Obsidian Plugin
 
-该入口使用 Python 自带的 Tkinter，要求 Python 3.10+；<code>start_gui.bat</code> 会优先使用 <code>pyw</code> / <code>pythonw</code>，因此正常启动时不会额外保留命令行窗口。
+A standalone, zero-Python Obsidian plugin is included in [`obsidian-plugin/`](obsidian-plugin/) for archiving Codex and Claude Code sessions directly inside your Vault.
 
-## 提取规则与可靠性
+### Workflow
 
-工具只提取两类正文：
+1. Place a raw `.jsonl` session file inside your Obsidian Vault.
+2. Open the Command Palette and run **`Codex Session Replay: Export JSONL session`** (or **`Export active JSONL session`** if the file is currently open).
+3. Select the session file—the plugin generates `<name>.replay.md` and opens it automatically.
 
-- 原始 <code>UserMessage</code> 的用户正文；
-- 每个 Codex turn 或 Claude Code 用户回合的一个最终回答。
+### Highlights
 
-以下内容会被过滤：
+- Auto-detects Codex and Claude Code `.jsonl` files
+- Writes to the source file's folder by default, or to a custom Vault-relative directory in settings
+- Never overwrites existing replays (auto-appends `-1`, `-2`, etc.)
+- Zero Python, network, external process, or LLM dependencies—works on both **Desktop and Mobile**
 
-- reasoning 和 encrypted content；
-- commentary / progress message；
-- tool call、tool output、命令执行和文件变更日志；
-- harness 注入的 environment、permissions、skills、AGENTS 和 <code>codex_internal_context</code>；
-- token、world、turn context；
-- compaction 事件和其他未知事件。
+> [!NOTE]
+> Fresh installs have source comments disabled by default. If upgrading from an older version with `includeSourceComments: true` saved, disable **Source comments** manually in the plugin settings.
 
-Claude Code 记录还会过滤 thinking、<code>tool_use</code>、<code>tool_result</code>、<code>&lt;ide_opened_file&gt;</code>、<code>&lt;ide_selection&gt;</code>、<code>&lt;task-notification&gt;</code>、命令元消息和 sidecar 运行时事件。主会话和 <code>subagents</code> 会话需要分别传入，避免把不同 agent 的对话混在一个 replay 中。
+### Manual Build & Install
 
-实现针对真实 Codex 和 Claude Code session 中出现的 schema 变体进行关联，包括：
-
-- <code>event_msg/item_completed/UserMessage</code>；
-- <code>event_msg/user_message</code>；
-- 缺少 <code>ordinal</code> 的 session；
-- 用户消息没有直接 <code>turn_id</code>、需要通过相邻 response metadata 回连的 session；
-- 被中止或没有 final answer 的未完成 turn。
-- Claude Code 的 <code>type: user</code> / <code>type: assistant</code> 事件；
-- Claude Code 工具回合与 <code>end_turn</code> / <code>stop_sequence</code> final answer 的关联；
-- Claude Code 没有显式 stop reason 时的最后 assistant 文本 fallback。
-
-解析具有以下行为：
-
-- canonical model 和 JSON 中的 User / Codex / Claude 正文不做总结、改写、截断或空白归一化；Markdown 只会在代码块之外调整 ATX / Setext 标题层级；
-- 同一 turn 的重复 final 只输出一次；
-- 未完成 turn 不会被丢弃，会保留用户消息并标记为 <code>unfinished</code>；
-- malformed JSON 会报告具体行号；
-- 原始 JSONL 采用逐行 streaming reader，不把整份原始事件树读入内存；
-- 输出不会覆盖输入 JSONL。
-
-## Obsidian 插件
-
-仓库提供了一个不依赖 Python 的 Obsidian 插件入口，位于 [obsidian-plugin/](obsidian-plugin/)。
-
-它适合希望把 Codex 或 Claude Code session 直接沉淀到 Vault 的用户：
-
-1. 将 Codex 或 Claude Code 原始 <code>.jsonl</code> 放进当前 Vault；
-2. 打开命令面板，执行 <code>Codex Session Replay: Export JSONL session</code>；
-3. 选择 session 文件；
-4. 插件在默认目录生成同名的 <code>.replay.md</code> 并打开结果。
-
-也可以在当前打开的 <code>.jsonl</code> 文件上执行：
-
-~~~text
-Codex Session Replay: Export active JSONL session
-~~~
-
-插件支持：
-
-- 在 Vault 内选择任意 <code>.jsonl</code> session；
-- 自动识别 Codex / Claude Code JSONL；
-- 默认写回原始 JSONL 所在文件夹；
-- 在设置中指定 Vault-relative 输出目录；
-- 不覆盖已有 replay，自动追加 <code>-1</code>、<code>-2</code> 等数字后缀；
-- 不调用 Python、网络、外部进程或 LLM；
-- Desktop 和 Mobile 均可用，输入文件需要位于当前 Vault 内。
-
-新安装的插件默认关闭 source comments。升级已有安装时，插件会保留已经保存的设置；如果旧版本曾保存过 <code>includeSourceComments: true</code>，需要在插件设置中手动关闭 <code>Source comments</code>。
-
-当前插件采用本地构建和手动安装：
-
-~~~bash
+```bash
 cd obsidian-plugin
 npm install
 npm run build
-~~~
+```
 
-然后将以下文件复制到当前 Vault 的 <code>.obsidian/plugins/codex-session-replay/</code>：
+Copy `main.js`, `manifest.json`, and `versions.json` into `<YourVault>/.obsidian/plugins/codex-session-replay/`, then enable **Codex Session Replay** under **Settings → Community plugins**. See [`obsidian-plugin/README.md`](obsidian-plugin/README.md) for full plugin documentation.
 
-~~~text
-main.js
-manifest.json
-versions.json
-~~~
+---
 
-最后在 Obsidian 的 Community plugins 设置中启用 <code>Codex Session Replay</code>。更完整的插件说明见 [obsidian-plugin/README.md](obsidian-plugin/README.md)。
+## Extraction Rules & Reliability
 
-## 设计边界
+<details>
+<summary><strong>Click to expand supported schemas, filtering rules, and parser guarantees</strong></summary>
 
-### 它刻意不做什么
 
-Codex Session Replay 不是：
+### What Is Extracted
 
-- LLM 总结器；
-- 对话改写器或分类器；
-- thinking / reasoning / 工具执行记录查看器；
-- 当前 repository 状态的快照；
-- 原始 JSONL 的替代品。
+- Authentic user text from `UserMessage` (Codex) or `type: user` text records (Claude Code).
+- One canonical final answer per turn (for Claude Code, the final assistant text with `end_turn` or `stop_sequence`, falling back to the last assistant text if no stop reason is present).
 
-它的目标是提供一个干净、可信、可复现的历史上下文视图。输出顶部会明确提示：这是过去 session 的历史记录，不代表当前 repository state；新的 Codex 或 Claude Code session 读取后仍应检查当前仓库。
+### What Is Filtered Out
 
-如果你需要保留“为什么这样做”“运行了什么命令”“工具返回了什么”这类执行证据，请同时保存原始 JSONL。Replay 只保留对人工复盘和上下文交接最重要的 User / final-answer 主线，这是它的产品边界，也是它能保持轻量和可读的原因。
+- Reasoning, thinking blocks, and encrypted content
+- Commentary and progress messages
+- Tool calls (`tool_use`), tool outputs (`tool_result`), command execution, and file-change logs
+- Harness-injected environment, permissions, skills, `AGENTS`, and `codex_internal_context`
+- IDE context and meta-messages (`<ide_opened_file>`, `<ide_selection>`, `<task-notification>`, command meta-messages, sidecar runtime events)
+- Token, world, turn context, compaction, and unknown runtime events
 
-### 分享前请检查元数据
+### Schema Variants Handled
 
-为了支持基本识别，Markdown 始终包含：
+- `event_msg/item_completed/UserMessage` and `event_msg/user_message`
+- Sessions missing `ordinal` or lacking direct `turn_id` on user messages (relinked via adjacent response metadata)
+- Aborted or incomplete turns (preserved and marked `unfinished` rather than dropped)
+- Claude Code `type: user` / `type: assistant` tool turns and final-answer association
 
-- 本地 source file 路径；
-- session ID、工作目录、时间和模型等 front matter。
+### Parser Guarantees
 
-只有使用 <code>--with-source-comments</code> 时，Markdown 才会额外包含 source line、ordinal、turn ID 和 final source kind。无论是否开启 trace，公开分享 replay 前都应检查本地路径、项目名和 session 标识。
+- Streaming line-by-line JSONL reader (never loads the entire raw event tree into memory)
+- Duplicate finals in the same turn are emitted only once
+- Malformed JSON reports exact line numbers
+- Output paths can never overwrite the input `.jsonl` file
 
-## 未来 schema 变化时如何排查
+</details>
 
-当 Codex 的 JSONL 结构发生变化，先运行 schema inspection 工具：
+---
 
-~~~bash
+## Design Boundaries & Privacy
+
+### What This Tool Is *Not*
+
+Codex Session Replay is intentionally **not**:
+
+- An LLM summarizer, rewriter, or classifier
+- A reasoning / tool-execution trace viewer
+- A snapshot of your current repository state
+- A replacement for raw `.jsonl` logs
+
+Every replay includes a header notice reminding readers (and future AI sessions) that it represents historical context, not the current repository state. If you need full execution evidence (commands run, tool outputs, reasoning), keep the original `.jsonl` alongside the replay.
+
+> [!IMPORTANT]
+> **Check Metadata Before Sharing:** Markdown outputs always include the local source file path and front matter (session ID, working directory, timestamp, model). Review and redact sensitive paths, project names, or IDs before sharing replays publicly.
+
+---
+
+## Troubleshooting Schema Changes
+
+If Codex or Claude Code changes its `.jsonl` schema, run the privacy-safe schema inspector first:
+
+```bash
 python tools/inspect_session.py SESSION.jsonl
-~~~
+```
 
-它只输出事件结构、类型计数和字段信息，不输出用户正文或 final answer 内容，适合在不泄露会话内容的情况下确认 Codex 或 Claude Code 的新 schema。对 Claude Code 还会统计 `message.role`、`message.type` 和 `message.content.type`。
+This tool prints only event structures, type counts, and field names (including `message.role`, `message.type`, and `message.content.type` for Claude Code)—never user prompts or assistant answers—making it safe to share in bug reports. Verified schema details are documented in [`docs/schema-notes.md`](docs/schema-notes.md).
 
-当前已验证的识别依据和 schema 说明见 [docs/schema-notes.md](docs/schema-notes.md)。
+---
 
-## 开发与验证
+## Development & Verification
 
-项目的 Python 部分只依赖标准库：
+<details>
+<summary><strong>Repository structure & test commands</strong></summary>
 
-~~~bash
-python -m unittest discover -s tests -v
-~~~
 
-Obsidian 插件测试和构建：
+### Project Layout
 
-~~~bash
-cd obsidian-plugin
-npm install
-npm test
-npm run build
-~~~
-
-代码结构：
-
-~~~text
+```text
 session_replay/
-├─ cli.py       # CLI 参数、输出路径和诊断信息
-├─ parser.py    # streaming JSONL parser 与 turn 关联
-├─ claude_parser.py # Claude Code JSONL parser 与 turn 关联
-├─ model.py     # canonical session model
-└─ renderer.py  # Markdown / JSON renderer
+├── cli.py            # CLI arguments, output paths, and diagnostics
+├── parser.py         # Streaming Codex JSONL parser & turn correlation
+├── claude_parser.py  # Claude Code JSONL parser & turn correlation
+├── model.py          # Canonical session model
+└── renderer.py       # Markdown & JSON renderers
 
 obsidian-plugin/
-├─ src/parser.ts
-├─ src/renderer.ts
-└─ src/main.ts
+├── src/parser.ts
+├── src/renderer.ts
+└── src/main.ts
 
 tools/inspect_session.py
 tests/
 docs/schema-notes.md
-~~~
+```
 
-测试覆盖重复 final、harness 注入、未知事件、compaction、未完成 turn、多条用户消息、malformed JSON、source conflict、canonical 正文保留、普通/嵌套代码围栏、ATX / Setext 标题隔离、trace comments、split-turn 边界，以及 Claude Code 的 IDE 上下文、thinking、工具回合和未完成回合过滤；插件在显式提供本地 fixture 时还会针对真实 session 进行交叉验证。
+### Running Tests
 
-真实 session 回归不会随仓库提交任何原始会话或个人样本。需要在本地验证时，可通过环境变量显式提供脱敏 fixture：
+**Python CLI & Core (stdlib only):**
 
-~~~powershell
-$env:CODEX_SESSION_REPLAY_FIXTURE = "C:\\path\\to\\redacted-session.jsonl"
-$env:CODEX_SESSION_REPLAY_CANONICAL = "C:\\path\\to\\redacted-session.replay.json"
+```bash
+python -m unittest discover -s tests -v
+```
+
+**Obsidian Plugin:**
+
+```bash
+cd obsidian-plugin
+npm install
 npm test
-~~~
+npm run build
+```
 
-## 当前状态
+Test coverage includes duplicate finals, harness injection, unknown events, compaction, unfinished turns, multi-message turns, malformed JSON, source conflicts, verbatim preservation, nested code fences, ATX/Setext heading shifts, trace comments, split-turn boundaries, and Claude Code filtering.
 
-- CLI 版本：<code>0.1.0</code>
-- Obsidian 插件版本：<code>0.1.0</code>
-- Python：<code>3.10+</code>
-- Python 运行时依赖：标准库
-- 输出格式版本：<code>1</code>
-- 输入来源：Codex、Claude Code
-- 分发方式：源码安装；Obsidian 插件本地构建后手动安装
+**Local Real-Session Regression (Redacted Fixtures):**
+No personal or raw session logs are committed to this repository. To run local cross-validation against your own redacted fixtures:
 
-如果你在使用中遇到新的 Codex / Claude Code session schema、需要更多输出格式，或希望把 replay 接入自己的归档流程，欢迎基于真实样本和可复现步骤反馈问题。
+```powershell
+$env:CODEX_SESSION_REPLAY_FIXTURE = "C:\path\to\redacted-session.jsonl"
+$env:CODEX_SESSION_REPLAY_CANONICAL = "C:\path\to\redacted-session.replay.json"
+npm test
+```
+
+</details>
+
+---
+
+## Current Status
+
+| Component                 | Details                                                      |
+| :------------------------ | :----------------------------------------------------------- |
+| **CLI Version**           | `0.1.0`                                                      |
+| **Obsidian Plugin**       | `0.1.0`                                                      |
+| **Python Support**        | `3.10+` (Standard Library Only)                              |
+| **Output Format Version** | `1`                                                          |
+| **Supported Sources**     | Codex, Claude Code                                           |
+| **Distribution**          | Source install (`pip install .`); manual local build for Obsidian plugin |
+
+Encountered a new Codex or Claude Code session schema, or want to integrate replay into your archiving workflow? Feel free to open an issue with reproducible steps and redacted schema output.
